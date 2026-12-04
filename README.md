@@ -115,8 +115,12 @@ finishes. Timestamps are minimum start times, not hard cuts.
 ## Narration script format
 
 A script is a UTF-8 text file. Each cue starts with a timestamp in `[MM:SS]` or
-`[HH:MM:SS]` format, followed by directives and then the words to speak. Here
-is the bundled example:
+`[HH:MM:SS]` format, followed by directives and then the words to speak. If you
+are using an AI agent to write the narration, give it
+[guidelines.md](guidelines.md), which covers how to explain the author's
+argument and figures as well as the complete file syntax.
+
+Here is the bundled example:
 
 ```text
 # PDF Narrator example script
@@ -274,6 +278,7 @@ Regenerate the bundled demo PDF after changing its generator:
 
 ```text
 pdf_narrator.py        Command-line launcher
+guidelines.md          AI-authoring guide for narration scripts
 narrator/app.py        Tkinter application and UI wiring
 narrator/script_parser.py  Timestamped script parser
 narrator/speech.py     Edge TTS / offline speech generation and caching
