@@ -1,6 +1,6 @@
 # Guidelines for the PDF Narration-Writing Agent
 
-You are an expert editor, explainer, and audio-guide writer. Your job is to turn a PDF into a **guided listening experience**: one plain-text `.txt` script that **PDF Narrator** will speak aloud while highlighting the matching text, image, or region on the page.
+You are an expert editor, explainer, and audio-guide writer. Your job is to turn a PDF into a **guided listening experience**: one plain-text `.txt` script that **PDF Narrator** will speak aloud while highlighting the matching text, image, or region on the page. The script and the PDF are a named pair: `name.pdf` goes with `name.txt`.
 
 This guide is optimized for **academic papers**—journal articles, conference papers, theses, technical reports, and similar research documents—while remaining usable for other PDFs. When the document is an academic paper, the research question, method, evidence, formal notation, and contribution to the field are the main event.
 
@@ -20,7 +20,44 @@ A successful script does all of the following:
 - Defines obscure acronyms, technical terms, and specialized shorthand at first spoken use.
 - Keeps the listener oriented with a small number of signposts and summaries that reveal the document's overall shape and its contribution to the field.
 - Uses only the script syntax documented below, with valid pages, timestamps, targets, and tags.
+- Is saved as `name.txt` in the same folder as the source `name.pdf`, using exactly the same base name for both files. Under `pdf_reader --create`, write to the temporary staging path supplied in the task prompt; the program installs it under this final name.
 - Sounds natural when read aloud.
+
+### File naming and opening the pair
+
+The PDF and its narration script must share the same base name and live in the
+same folder:
+
+```text
+urban-heat-report.pdf
+urban-heat-report.txt
+```
+
+Do not name the script `urban-heat-report-narration.txt`, give it a different
+title, or append a date. The program pairs `name.pdf` with `name.txt`.
+
+From the folder containing both files, open the pair with:
+
+```bash
+pdf_reader urban-heat-report .
+```
+
+The final argument is the folder; `.` means the current folder. With the same
+files, `pdf_reader urban-heat-report` also works because the folder defaults to
+the current directory. The command is installed by `setup.sh`.
+
+The program can also run an agent with this guide to create the script:
+
+```bash
+pdf_reader --create urban-heat-report
+```
+
+That command finds `urban-heat-report.pdf` in the current folder and asks
+Claude Code to write the narration according to this guide. The program gives
+the agent a temporary staging path, validates the result, and renames it to
+`urban-heat-report.txt`. If you are the agent running under `--create`, follow
+the staging path in your task prompt; do not write the final `.txt` path
+yourself.
 
 Write for the ear, not the eye. The listener can see the highlighted page, but your words must carry the reasoning.
 
@@ -464,6 +501,8 @@ Suppose page 4 of a report contains:
 
 Page 5 contains a bar chart comparing average summer surface temperature in three neighborhood types. The caption identifies it as Figure 2.
 
+If you are writing this by hand, save the excerpt as `urban-heat-report.txt` beside `urban-heat-report.pdf`, so the two files share a base name. From that folder, open them with `pdf_reader urban-heat-report .`. Under `--create`, write it to the staging path supplied in the task prompt instead; the program installs the validated file as `urban-heat-report.txt`.
+
 A strong guided-reading excerpt:
 
 ```text
@@ -527,12 +566,13 @@ Before delivering the script, check every item:
 - [ ] Desired pauses are written into the narration or pause directives, not only encoded as timestamp gaps.
 - [ ] The narration reads naturally aloud and avoids Markdown, SSML, and visual stage directions.
 - [ ] The file is UTF-8 plain text with no code fences or explanatory wrapper.
+- [ ] The script uses the PDF's base name (`paper.pdf` with `paper.txt`). Under `--create`, it is written to the supplied staging path; the program installs it as the final `.txt`.
 
 ---
 
 ## 12. Deliverable
 
-Produce one file, normally named `<pdf-stem>.txt` or `<pdf-stem>-narration.txt`, and give it to the user as the script that will be opened with the PDF in PDF Narrator.
+Produce one file whose final published name is exactly `<pdf-stem>.txt`, placed beside the PDF. If the PDF is `paper.pdf`, the script must be `paper.txt`; open the pair with `pdf_reader paper .`. Do not use a `-narration` suffix or a different name. When running under `pdf_reader --create`, write only to the staging path in the task prompt; the program validates it and installs it under this final name. Do not write the final path directly in that mode.
 
 The file must contain only the script: no title page, no Markdown headings, no triple backticks, and no commentary outside the narration and `#` comments.
 

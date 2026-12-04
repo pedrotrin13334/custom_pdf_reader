@@ -32,11 +32,42 @@ source .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 
+BIN_DIR="${PDF_NARRATOR_BIN_DIR:-$HOME/.local/bin}"
+echo
+if mkdir -p "$BIN_DIR" 2>/dev/null && [ -w "$BIN_DIR" ]; then
+    ln -sfn "$PWD/pdf_reader" "$BIN_DIR/pdf_reader"
+    echo "Installed command: $BIN_DIR/pdf_reader"
+    case ":$PATH:" in
+        *":$BIN_DIR:"*) ;;
+        *) echo "Add $BIN_DIR to PATH to run 'pdf_reader' from anywhere." ;;
+    esac
+else
+    echo "Could not install 'pdf_reader' in $BIN_DIR." >&2
+    echo "You can still run ./pdf_reader from this folder." >&2
+fi
+
+COMPLETION_DIR="${PDF_NARRATOR_COMPLETION_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/bash-completion/completions}"
+echo
+if mkdir -p "$COMPLETION_DIR" 2>/dev/null && [ -w "$COMPLETION_DIR" ]; then
+    ln -sfn "$PWD/completions/pdf_reader.bash" "$COMPLETION_DIR/pdf_reader"
+    echo "Installed Bash completion: $COMPLETION_DIR/pdf_reader"
+    echo "Start a new shell, or source that file, to enable Tab completion."
+else
+    echo "Could not install Bash completion in $COMPLETION_DIR." >&2
+    echo "You can still source $PWD/completions/pdf_reader.bash manually." >&2
+fi
+
 echo
 echo "Setup complete."
 echo
 echo "Launch the app:"
-echo "  .venv/bin/python pdf_narrator.py"
+echo "  pdf_reader"
+echo
+echo "Open a matching PDF/script pair in the current folder:"
+echo "  pdf_reader NAME ."
+echo
+echo "Create a narration with Claude Code:"
+echo "  pdf_reader --create NAME"
 echo
 echo "Run the bundled demo:"
 echo "  ./run_example.sh"

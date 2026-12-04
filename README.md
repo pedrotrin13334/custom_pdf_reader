@@ -22,14 +22,20 @@ highlighting reliable across platforms.
   `[tag: ...]` and the Go buttons jump between those sections.
 - Lets you jump to any cue, pause/resume, and choose whether timestamps are
   respected.
+- Can ask Claude Code to read a PDF and draft the matching narration with the
+  project's writing guidelines.
 
 ## Requirements
 
 - Python 3.10 or newer with Tk support.
 - `pip` and `venv`.
+- A directory on `PATH` for the `pdf_reader` command. `setup.sh` installs it
+  into `~/.local/bin` by default.
 - An internet connection for the default Edge neural voice. The offline
   `--engine system` mode does not need one.
 - An audio output device.
+- For `pdf_reader --create NAME`: the Claude Code CLI (`claude`) installed and
+  signed in. Creating a narration uses your Claude usage.
 
 The app has been tested on Linux. The libraries it uses also support macOS and
 Windows.
@@ -43,20 +49,89 @@ From this directory:
 ./run_example.sh
 ```
 
-`setup.sh` creates `.venv`, installs the Python packages, and checks that
-Tkinter is available. `run_example.sh` opens the bundled demo PDF and script.
+`setup.sh` creates `.venv`, installs the Python packages, checks that Tkinter
+is available, and installs the `pdf_reader` command in `~/.local/bin`
+(override the location with `PDF_NARRATOR_BIN_DIR`). `run_example.sh` opens the
+bundled demo PDF and script.
 
-To launch the app with an empty window and choose your own files:
-
-```bash
-.venv/bin/python pdf_narrator.py
-```
-
-You can also pass files directly:
+Launch the app with an empty window and choose your own files:
 
 ```bash
-.venv/bin/python pdf_narrator.py path/to/document.pdf path/to/narration.txt
+pdf_reader
 ```
+
+Open a matching PDF/script pair in the current folder:
+
+```bash
+pdf_reader paper .
+```
+
+This looks for `paper.pdf` and `paper.txt` in the current folder. The folder
+argument is optional, so `pdf_reader paper` does the same thing. You can also
+open a pair in another folder:
+
+```bash
+pdf_reader paper ~/papers
+```
+
+The PDF and narration script must share the same base name: `name.pdf` and
+`name.txt`. You can still pass two explicit file paths:
+
+```bash
+pdf_reader path/to/document.pdf path/to/narration.txt
+```
+
+`pdf_reader` works from any directory when `~/.local/bin` is on your `PATH`;
+you can also run `./pdf_reader` from this folder. If the command is missing,
+rerun `./setup.sh`.
+
+### Create the narration with Claude Code
+
+If you have a PDF but no narration yet, `--create` finds the PDF and asks
+Claude Code to write the matching script with
+[guidelines.md](guidelines.md):
+
+```bash
+pdf_reader --create paper
+```
+
+With a bare name, it looks for `paper.pdf` in the current folder. You can also
+pass a PDF path or a path without the extension:
+
+```bash
+pdf_reader --create ~/papers/paper.pdf
+pdf_reader --create ~/papers/paper
+```
+
+Generation runs the `claude` CLI non-interactively, so it can take several
+minutes and consumes Claude usage. The PDF's content is sent to the Claude
+service for this step. Claude runs with only its Read and Write tools and with
+customizations disabled, and the prompt tells it to modify no file except the
+staging script. The program validates the generated script's syntax and page
+numbers before installing it as `paper.txt`. If the existing
+`paper.txt` should be replaced, pass `--force`:
+
+```bash
+pdf_reader --create paper --force
+```
+
+Without `--force`, an existing description is left untouched. If validation
+fails, no `.txt` is installed; the candidate is kept beside it as
+`paper.txt.invalid` for inspection.
+
+### Tab completion (Bash)
+
+`setup.sh` installs a Bash completion file in
+`~/.local/share/bash-completion/completions/pdf_reader`. Start a new terminal,
+or load it into the current one:
+
+```bash
+source ~/.local/share/bash-completion/completions/pdf_reader
+```
+
+Tab then completes option names, PDF base names for `--create`, script names,
+and folders. For example, typing `pdf_reader --create pa` and pressing **Tab**
+finds `paper.pdf` and completes the base name `paper`.
 
 The first time a script is played, the neural voice clips are generated and
 cached. The included demo takes roughly half a minute on a typical connection;
@@ -124,10 +199,16 @@ finishes. Timestamps are minimum start times, not hard cuts.
 ## Narration script format
 
 A script is a UTF-8 text file. Each cue starts with a timestamp in `[MM:SS]` or
-`[HH:MM:SS]` format, followed by directives and then the words to speak. If you
-are using an AI agent to write the narration, give it
-[guidelines.md](guidelines.md), which covers how to explain the author's
-argument and figures as well as the complete file syntax.
+`[HH:MM:SS]` format, followed by directives and then the words to speak. Give
+the script the same base name as its PDF and keep both files in the same
+folder, for example `paper.pdf` with `paper.txt`. If you are using an AI agent
+to write the narration, give it [guidelines.md](guidelines.md), which covers
+the naming convention, how to explain the author's argument and figures, and
+the complete file syntax. You can print the guide with:
+
+```bash
+pdf_reader --guidelines
+```
 
 Here is the bundled example:
 
@@ -239,6 +320,9 @@ Other command-line options:
 | `--rate PERCENT` | Speech rate adjustment from `-50` to `100`. |
 | `--cache-dir PATH` | Override the audio cache directory. |
 | `--no-timestamps` | Start in back-to-back playback mode. |
+| `--create NAME` | Use Claude Code to create `NAME.txt` from `NAME.pdf`. |
+| `--force` | With `--create`, replace an existing `NAME.txt`. |
+| `--guidelines` | Print the narration-writing guidelines and exit. |
 | `--list-voices` | Print Edge voices and exit. |
 | `--version` | Print the version and exit. |
 
@@ -269,6 +353,34 @@ up. Audio is played through pygame's mixer.
 **Encrypted PDFs are not supported.**  
 Remove the password protection first, then reopen the file.
 
+**`pdf_reader --create` says “Claude Code CLI not found”.**
+Install the `claude` command, run `claude` once to sign in, and check that
+`claude --version` works in the same terminal.
+
+**`pdf_reader --create` says “Not logged in · Please run /login”.**
+Run `claude` once in a terminal and sign in, then retry. `--create` uses the
+same Claude Code login and settings as `claude` itself. If you saw this with an
+older copy of this project, update it: that version passed `--restricted`,
+which made Claude Code ignore the settings that hold the login. The flag has
+been removed while `--safe-mode` and the Read/Write tool limits remain.
+
+**Claude could not create the narration, or the generated script is not
+valid.**
+Check that `claude` is signed in and has network access. The error includes
+Claude's recent output. If a candidate script was generated, it is kept as
+`NAME.txt.invalid`; inspect it, or rerun with `--force` to try again. The
+existing `NAME.txt` is never replaced by an invalid candidate.
+
+**`pdf_reader: command not found`.** Run `./setup.sh` again to install the
+command, or add `~/.local/bin` to your `PATH`. You can always launch it with
+`./pdf_reader` from this folder.
+
+**Tab completion does not work.**
+Completion is installed for Bash. Start a new terminal after running
+`./setup.sh`, or source the file shown by the setup output. If the completion
+directory is not loaded by your shell, source
+`completions/pdf_reader.bash` from this repository directly.
+
 ## Development
 
 Run the test suite:
@@ -286,14 +398,17 @@ Regenerate the bundled demo PDF after changing its generator:
 ### Project layout
 
 ```text
-pdf_narrator.py        Command-line launcher
+pdf_reader             Installed command-line launcher
+pdf_narrator.py        Python entry point
 guidelines.md          AI-authoring guide for narration scripts
 narrator/app.py        Tkinter application and UI wiring
+narrator/creator.py    --create pipeline (PDF lookup, Claude invocation, validation)
 narrator/script_parser.py  Timestamped script parser
 narrator/speech.py     Edge TTS / offline speech generation and caching
 narrator/player.py     Threaded playback controller
 narrator/pdf_view.py   PDF rendering and highlight overlay
 narrator/models.py     Shared data models
+completions/           Bash Tab completion for the pdf_reader command
 examples/              Demo PDF, narration script, and PDF generator
-tests/                 Parser and example integration tests
+tests/                 Parser, CLI, creator, and example integration tests
 ```
