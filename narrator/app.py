@@ -76,9 +76,14 @@ The checkbox "Respect timestamps" controls whether recorded timestamps act as
 minimum start times (on) or cues play back-to-back (off).  In both modes speech
 never overlaps; a long line simply starts the next cue as soon as it ends.
 
+WINDOW
+    F11         Enter / leave full screen.  In full screen the top controls
+                are hidden; move the pointer to the top edge to reveal them.
+    Escape      Exit full screen, or stop playback when not in full screen
+    Ctrl+B      Show / hide the narration panel on the right
+
 KEYBOARD SHORTCUTS
     Space       Play / pause
-    Escape      Stop
     Ctrl+Left   Go back to the previous tagged cue
     Ctrl+Right  Go to the next tagged cue
     Left/Right  Previous / next page
@@ -133,6 +138,14 @@ class NarratorApp(tk.Tk):
         self._status_base = ""
         self._highlight_warning: str | None = None
         self._invalid_cues: set[int] = set()
+        self._fullscreen = False
+        self._restore_geometry: str | None = None
+        self._geometry_restore_job = None
+        self._top_chrome_visible = True
+        self._chrome_hide_job = None
+        self._chrome_height = 90
+        self._sidebar_visible = True
+        self._menubar: tk.Menu | None = None
 
         self._page_var = tk.StringVar(value="Page – / –")
         self._zoom_var = tk.StringVar(value="Fit width")
@@ -143,8 +156,10 @@ class NarratorApp(tk.Tk):
         self._detail_target = tk.StringVar(value="")
         self._timestamps_var = tk.BooleanVar(value=respect_timestamps)
         self._script_count_var = tk.StringVar(value="")
+        self._panel_text = tk.StringVar(value="Hide panel")
+        self._fullscreen_text = tk.StringVar(value="Full screen")
         self._tag_hint_var = tk.StringVar(
-            value="Tip: add [tag: Name] to a cue; Go and Go back skip between tags."
+            value="Tip: use [tag: Name] for Go / Go back."
         )
         self._empty_state: tk.Frame | None = None
 
@@ -233,6 +248,7 @@ class NarratorApp(tk.Tk):
 
     def _build_menu(self) -> None:
         menubar = tk.Menu(self)
+        self._menubar = menubar
         file_menu = tk.Menu(menubar, tearoff=False)
         file_menu.add_command(
             label="Open PDF…", accelerator="Ctrl+O", command=self._open_pdf_dialog
@@ -281,6 +297,17 @@ class NarratorApp(tk.Tk):
         view_menu.add_separator()
         view_menu.add_command(label="Previous page", command=self._previous_page)
         view_menu.add_command(label="Next page", command=self._next_page)
+        view_menu.add_separator()
+        view_menu.add_command(
+            label="Show/hide narration panel",
+            accelerator="Ctrl+B",
+            command=self._toggle_sidebar,
+        )
+        view_menu.add_command(
+            label="Full screen",
+            accelerator="F11",
+            command=self._toggle_fullscreen,
+        )
         menubar.add_cascade(label="View", menu=view_menu)
 
         help_menu = tk.Menu(menubar, tearoff=False)
@@ -293,12 +320,17 @@ class NarratorApp(tk.Tk):
         self.rowconfigure(3, weight=1)
         self.columnconfigure(0, weight=1)
 
-        toolbar = ttk.Frame(self, style="Toolbar.TFrame", padding=(10, 7))
-        toolbar.grid(row=0, column=0, sticky="ew")
+        self._toolbar = ttk.Frame(self, style="Toolbar.TFrame", padding=(10, 7))
+        self._toolbar.grid(row=0, column=0, sticky="ew")
+        toolbar = self._toolbar
 
-        transport = ttk.Frame(self, style="Toolbar.TFrame", padding=(10, 0, 10, 8))
-        transport.grid(row=1, column=0, sticky="ew")
-        ttk.Separator(self, orient="horizontal").grid(row=2, column=0, sticky="ew")
+        self._transport = ttk.Frame(
+            self, style="Toolbar.TFrame", padding=(10, 0, 10, 8)
+        )
+        self._transport.grid(row=1, column=0, sticky="ew")
+        transport = self._transport
+        self._top_sep = ttk.Separator(self, orient="horizontal")
+        self._top_sep.grid(row=2, column=0, sticky="ew")
 
         def tb_button(parent, text, command, **kwargs):
             return ttk.Button(parent, text=text, command=command, **kwargs)
@@ -337,6 +369,13 @@ class NarratorApp(tk.Tk):
             command=self._timestamps_changed,
         )
         self._timestamps_check.pack(side="right", padx=(8, 2))
+        self._panel_btn = ttk.Button(
+            toolbar,
+            textvariable=self._panel_text,
+            command=self._toggle_sidebar,
+            width=10,
+        )
+        self._panel_btn.pack(side="right", padx=(8, 0))
 
         self._back_btn = tb_button(
             transport, "Go back", lambda: self._skip(-1), width=8
@@ -358,6 +397,13 @@ class NarratorApp(tk.Tk):
         self._go_btn.pack(side="left", padx=(0, 8))
         self._stop_btn = tb_button(transport, "Stop", self._stop_playback, width=4)
         self._stop_btn.pack(side="left", padx=(0, 8))
+        self._fullscreen_btn = ttk.Button(
+            transport,
+            textvariable=self._fullscreen_text,
+            command=self._toggle_fullscreen,
+            width=15,
+        )
+        self._fullscreen_btn.pack(side="right", padx=(8, 0))
         ttk.Separator(transport, orient="vertical").pack(side="left", fill="y", padx=4)
         ttk.Label(
             transport,
@@ -380,8 +426,10 @@ class NarratorApp(tk.Tk):
         self._viewer.grid(row=0, column=0, sticky="nsew")
         self._pdf_host = main
 
-        ttk.Separator(main, orient="vertical").grid(row=0, column=1, sticky="ns")
-        sidebar = ttk.Frame(main, padding=(12, 10, 10, 10), width=390)
+        self._sidebar_sep = ttk.Separator(main, orient="vertical")
+        self._sidebar_sep.grid(row=0, column=1, sticky="ns")
+        self._sidebar = ttk.Frame(main, padding=(12, 10, 10, 10), width=390)
+        sidebar = self._sidebar
         sidebar.grid(row=0, column=2, sticky="nsew")
         sidebar.grid_propagate(False)
         sidebar.rowconfigure(1, weight=1)
@@ -513,7 +561,11 @@ class NarratorApp(tk.Tk):
 
     def _bind_keys(self) -> None:
         self.bind("<space>", self._on_space)
-        self.bind("<Escape>", lambda event: self._stop_playback())
+        self.bind("<Escape>", self._on_escape)
+        self.bind("<F11>", lambda event: self._toggle_fullscreen())
+        self.bind("<Control-b>", lambda event: self._toggle_sidebar())
+        self.bind("<Motion>", self._on_motion)
+        self.bind("<Leave>", self._on_window_leave)
         self.bind("<Left>", self._on_left_right)
         self.bind("<Right>", self._on_left_right)
         self.bind("<Prior>", lambda event: self._previous_page())
@@ -526,6 +578,197 @@ class NarratorApp(tk.Tk):
         self.bind("<Control-Left>", lambda event: self._skip(-1))
         self.bind("<Control-Right>", lambda event: self._skip(1))
         self.bind("<Control-q>", lambda event: self._on_close())
+
+    # ---------------------------------------------------------- window chrome
+    def _on_escape(self, event=None):
+        if self._fullscreen:
+            self._exit_fullscreen()
+        else:
+            self._stop_playback()
+        return "break"
+
+    def _toggle_fullscreen(self) -> None:
+        if self._fullscreen:
+            self._exit_fullscreen()
+        else:
+            self._enter_fullscreen()
+
+    def _enter_fullscreen(self) -> None:
+        if self._fullscreen:
+            return
+        self._cancel_geometry_restore()
+        self._restore_geometry = self.geometry()
+        self._fullscreen = True
+        try:
+            self.attributes("-fullscreen", True)
+        except tk.TclError:
+            self._fullscreen = False
+            self._restore_geometry = None
+            return
+        if self._menubar is not None:
+            try:
+                self.configure(menu="")
+            except tk.TclError:
+                pass
+        self._fullscreen_text.set("Exit full screen")
+        self._set_top_chrome_visible(False)
+        self._set_status(
+            "Full screen. Move the pointer to the top edge for controls; "
+            "press Esc to exit."
+        )
+
+    def _exit_fullscreen(self) -> None:
+        if not self._fullscreen:
+            return
+        self._fullscreen = False
+        try:
+            self.attributes("-fullscreen", False)
+        except tk.TclError:
+            pass
+        if self._menubar is not None:
+            try:
+                self.configure(menu=self._menubar)
+            except tk.TclError:
+                pass
+        restore_geometry = self._restore_geometry
+        self._restore_geometry = None
+        if restore_geometry:
+            # The WM applies its own restore when the fullscreen attribute
+            # changes; set the saved geometry after that transition settles.
+            self._geometry_restore_job = self.after(
+                150, lambda: self._restore_window_geometry(restore_geometry)
+            )
+        self._fullscreen_text.set("Full screen")
+        self._cancel_chrome_hide()
+        self._set_top_chrome_visible(True)
+        self._set_status("Exited full screen.")
+
+    def _restore_window_geometry(self, geometry: str) -> None:
+        self._geometry_restore_job = None
+        if self._fullscreen or self._closing:
+            return
+        try:
+            self.geometry(geometry)
+        except tk.TclError:
+            return
+        # Some window managers apply their own geometry just after the
+        # fullscreen transition; set the saved geometry once more afterwards.
+        self._geometry_restore_job = self.after(
+            400, lambda: self._reapply_window_geometry(geometry)
+        )
+
+    def _reapply_window_geometry(self, geometry: str) -> None:
+        self._geometry_restore_job = None
+        if self._fullscreen or self._closing:
+            return
+        try:
+            self.geometry(geometry)
+        except tk.TclError:
+            pass
+
+    def _cancel_geometry_restore(self) -> None:
+        if self._geometry_restore_job is not None:
+            try:
+                self.after_cancel(self._geometry_restore_job)
+            except tk.TclError:
+                pass
+            self._geometry_restore_job = None
+
+    def _set_top_chrome_visible(self, visible: bool) -> None:
+        if visible == self._top_chrome_visible:
+            return
+        if visible:
+            self._toolbar.grid()
+            self._transport.grid()
+            self._top_sep.grid()
+            self._top_chrome_visible = True
+            self.after_idle(self._remember_chrome_height)
+        else:
+            self._remember_chrome_height()
+            self._toolbar.grid_remove()
+            self._transport.grid_remove()
+            self._top_sep.grid_remove()
+            self._top_chrome_visible = False
+            self._cancel_chrome_hide()
+
+    def _remember_chrome_height(self) -> None:
+        if not self._top_chrome_visible:
+            return
+        height = (
+            self._toolbar.winfo_height()
+            + self._transport.winfo_height()
+            + self._top_sep.winfo_height()
+        )
+        if height > 1:
+            self._chrome_height = height
+
+    def _chrome_visible_height(self) -> int:
+        return max(self._chrome_height, 1)
+
+    def _schedule_chrome_hide(self) -> None:
+        if not self._fullscreen or not self._top_chrome_visible:
+            return
+        if self._chrome_hide_job is None:
+            self._chrome_hide_job = self.after(
+                450, self._hide_chrome_if_not_hovered
+            )
+
+    def _cancel_chrome_hide(self) -> None:
+        if self._chrome_hide_job is not None:
+            try:
+                self.after_cancel(self._chrome_hide_job)
+            except tk.TclError:
+                pass
+            self._chrome_hide_job = None
+
+    def _hide_chrome_if_not_hovered(self) -> None:
+        self._chrome_hide_job = None
+        if not self._fullscreen or not self._top_chrome_visible:
+            return
+        try:
+            pointer_x = self.winfo_pointerx() - self.winfo_rootx()
+            pointer_y = self.winfo_pointery() - self.winfo_rooty()
+        except tk.TclError:
+            return
+        inside_width = 0 <= pointer_x <= self.winfo_width()
+        if inside_width and pointer_y <= self._chrome_visible_height() + 14:
+            return
+        self._set_top_chrome_visible(False)
+
+    def _on_motion(self, event) -> None:
+        if not self._fullscreen:
+            return
+        pointer_y = event.y_root - self.winfo_rooty()
+        if pointer_y <= 10:
+            self._cancel_chrome_hide()
+            self._set_top_chrome_visible(True)
+            return
+        if not self._top_chrome_visible:
+            return
+        if pointer_y > self._chrome_visible_height() + 14:
+            self._schedule_chrome_hide()
+        else:
+            self._cancel_chrome_hide()
+
+    def _on_window_leave(self, event=None) -> None:
+        if self._fullscreen and self._top_chrome_visible:
+            self._schedule_chrome_hide()
+
+    def _toggle_sidebar(self) -> None:
+        self._set_sidebar_visible(not self._sidebar_visible)
+
+    def _set_sidebar_visible(self, visible: bool) -> None:
+        if visible == self._sidebar_visible:
+            return
+        self._sidebar_visible = visible
+        if visible:
+            self._sidebar_sep.grid()
+            self._sidebar.grid()
+            self._panel_text.set("Hide panel")
+        else:
+            self._sidebar.grid_remove()
+            self._sidebar_sep.grid_remove()
+            self._panel_text.set("Show panel")
 
     def _init_player(self) -> None:
         try:
@@ -712,18 +955,18 @@ class NarratorApp(tk.Tk):
     def _update_tag_hint(self) -> None:
         if self.script is None:
             self._tag_hint_var.set(
-                "Go and Go back skip between [tag: ...] markers."
+                "Use [tag: Name] to make Go / Go back skip sections."
             )
             return
         tagged = sum(1 for cue in self.script.cues if cue.tag)
         if tagged:
             noun = "cue" if tagged == 1 else "cues"
             self._tag_hint_var.set(
-                f"{tagged} tagged {noun} · Go and Go back jump between tags."
+                f"{tagged} tagged {noun} · Go / Go back jump between tags."
             )
         else:
             self._tag_hint_var.set(
-                "No tags yet · add [tag: Name] to a cue to jump with Go / Go back."
+                "No tags · add [tag: Name] for Go / Go back."
             )
 
     def _validate_script_pages(self) -> None:
@@ -1404,6 +1647,8 @@ class NarratorApp(tk.Tk):
         if self._closing:
             return
         self._closing = True
+        self._cancel_chrome_hide()
+        self._cancel_geometry_restore()
         self._invalidate_preparation_only()
         if self._poll_job is not None:
             try:

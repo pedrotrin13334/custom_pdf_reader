@@ -17,9 +17,7 @@ except ImportError:  # pragma: no cover - older PyMuPDF
 from .models import Highlight
 
 MARGIN = 24
-HIGHLIGHT_FILL = (255, 214, 64, 92)
 HIGHLIGHT_OUTLINE = (224, 141, 0, 255)
-PAGE_FILL = (255, 214, 64, 28)
 
 
 class PdfDocumentError(RuntimeError):
@@ -291,7 +289,6 @@ class PdfViewer(ttk.Frame):
                         continue
                     draw.rectangle(
                         (x0, y0, x1, y1),
-                        fill=HIGHLIGHT_FILL if not full_page else PAGE_FILL,
                         outline=HIGHLIGHT_OUTLINE,
                         width=3 if not full_page else 4,
                     )

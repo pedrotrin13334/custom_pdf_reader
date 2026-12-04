@@ -73,7 +73,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="list Edge TTS voices and exit",
     )
-    parser.add_argument("--version", action="version", version="PDF Narrator 1.1.0")
+    parser.add_argument("--version", action="version", version="PDF Narrator 1.2.0")
     return parser
 
 

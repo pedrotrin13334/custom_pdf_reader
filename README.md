@@ -80,12 +80,18 @@ The transport row has these controls:
 - **Pause** — pause the current narration. The Play button changes to
   **Resume** so you can continue exactly where you stopped.
 - **Stop** — end playback and return to the idle transport state.
+- **Full screen** — enter full screen with the top controls hidden. Move the
+  pointer to the top edge to reveal them. Press **Escape** or **F11** to leave
+  full screen.
 
 The top toolbar also has **Respect timestamps**: when checked, a cue never
 starts before its timestamp. When unchecked, cues play back-to-back.
 
 Elsewhere in the window:
 
+- **Narration panel** — the **Hide panel** / **Show panel** button in the top
+  toolbar collapses or restores the cue list and detail pane on the right.
+  **Ctrl+B** does the same.
 - **Cue list** — select a cue to preview its narration and target; double-click
   it (or use **Play from this cue**) to start there. The **Tag** column shows
   which cues are navigation markers.
@@ -104,7 +110,9 @@ finishes. Timestamps are minimum start times, not hard cuts.
 | Key | Action |
 | --- | --- |
 | `Space` | Play / pause |
-| `Escape` | Stop |
+| `Escape` | Exit full screen, or stop playback when not in full screen |
+| `F11` | Enter / leave full screen |
+| `Ctrl+B` | Show / hide the narration panel |
 | `Ctrl+Left` | Go back to the previous tagged cue |
 | `Ctrl+Right` | Go to the next tagged cue |
 | `Left` / `Right` | Previous / next page |
