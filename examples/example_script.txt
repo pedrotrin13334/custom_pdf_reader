@@ -1,0 +1,28 @@
+# PDF Narrator example script
+#
+# Each cue starts with a timestamp, then one or more directives in [brackets],
+# then the spoken narration.  The example highlights text on the page, a chart
+# rectangle, and an image-like diagram region.
+#
+# Timestamps are [MM:SS] (or [HH:MM:SS]).  The first cue needs [page N]; later
+# cues inherit the page if it is omitted.  With "Respect timestamps" checked a
+# cue will not start before its timestamp, but the narration never overlaps.
+# Use {pause: seconds} to insert an expressive pause inside a sentence.
+#
+# [tag: ...] marks a cue so the Go / Go back buttons can jump between sections.
+
+[00:00] [page 1] [tag: Introduction] [text: "Exploring the Solar System"] Welcome to this short tour of the solar system. We'll begin with one star and its family of eight planets, then move outward from the rocky inner worlds to the cold giants at the edge.
+
+[00:12] [page 1] [text: "eight planets"] Our solar system is home to eight planets, bound to the Sun by gravity. {pause: 0.35} Four are small and rocky, with solid surfaces. The other four are enormous worlds made mostly of gas and ice.
+
+[00:25] [page 2] [tag: Inner planets] [text: "The Inner Planets"] Let's begin close to the Sun, where four rocky planets share a crowded neighborhood. Mercury, Venus, Earth, and Mars are the inner planets.
+
+[00:34] [page 2] [rect: 0.07 0.57 0.93 0.90] This chart compares their average distance from the Sun. Mercury is closest; Mars is more than three times farther out. Those distances help explain why the inner planets feel like one family.
+
+[00:45] [page 3] [tag: Outer planets] [text: "The Outer Planets"] Beyond the asteroid belt, everything changes. Jupiter and Saturn are the gas giants. Uranus and Neptune are ice giants, rich in water, methane, and ammonia.
+
+[00:55] [page 3] [image: 0.07 0.25 0.93 0.63] The outer planets are separated by vast distances.
+
+Even sunlight takes hours to reach Neptune, the most distant planet in this picture.
+
+[01:04] [page 3] That's the tour. One star, eight planets, and an enormous amount of space between them.
