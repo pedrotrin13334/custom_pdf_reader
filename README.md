@@ -119,6 +119,7 @@ finishes. Timestamps are minimum start times, not hard cuts.
 | `Ctrl+O` | Open PDF |
 | `Ctrl+Shift+O` | Open narration script |
 | `Ctrl+F` | Fit page width |
+| `Ctrl++` / `Ctrl+-` | Zoom in / zoom out |
 
 ## Narration script format
 

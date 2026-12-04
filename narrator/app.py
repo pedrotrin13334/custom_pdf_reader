@@ -90,6 +90,8 @@ KEYBOARD SHORTCUTS
     Ctrl+O      Open PDF
     Ctrl+Shift+O  Open narration script
     Ctrl+F      Fit page width
+    Ctrl++      Zoom in
+    Ctrl+-      Zoom out
 """
 
 
@@ -292,8 +294,12 @@ class NarratorApp(tk.Tk):
 
         view_menu = tk.Menu(menubar, tearoff=False)
         view_menu.add_command(label="Fit page width", accelerator="Ctrl+F", command=self._fit_width)
-        view_menu.add_command(label="Zoom in", command=lambda: self._zoom(1))
-        view_menu.add_command(label="Zoom out", command=lambda: self._zoom(-1))
+        view_menu.add_command(
+            label="Zoom in", accelerator="Ctrl++", command=lambda: self._zoom(1)
+        )
+        view_menu.add_command(
+            label="Zoom out", accelerator="Ctrl+-", command=lambda: self._zoom(-1)
+        )
         view_menu.add_separator()
         view_menu.add_command(label="Previous page", command=self._previous_page)
         view_menu.add_command(label="Next page", command=self._next_page)
@@ -575,6 +581,18 @@ class NarratorApp(tk.Tk):
         self.bind("<Control-Shift-O>", lambda event: self._open_script_dialog())
         self.bind("<Control-Shift-o>", lambda event: self._open_script_dialog())
         self.bind("<Control-f>", lambda event: self._fit_width())
+        for sequence in (
+            "<Control-plus>",
+            "<Control-Shift-plus>",
+            "<Control-equal>",
+            "<Control-KP_Add>",
+        ):
+            self.bind(sequence, lambda event: self._zoom_from_key(1))
+        for sequence in (
+            "<Control-minus>",
+            "<Control-KP_Subtract>",
+        ):
+            self.bind(sequence, lambda event: self._zoom_from_key(-1))
         self.bind("<Control-Left>", lambda event: self._skip(-1))
         self.bind("<Control-Right>", lambda event: self._skip(1))
         self.bind("<Control-q>", lambda event: self._on_close())
@@ -1498,6 +1516,10 @@ class NarratorApp(tk.Tk):
             self._viewer.zoom_in()
         else:
             self._viewer.zoom_out()
+
+    def _zoom_from_key(self, direction: int) -> str:
+        self._zoom(direction)
+        return "break"
 
     def _on_left_right(self, event) -> str | None:
         widget = self.focus_get()
