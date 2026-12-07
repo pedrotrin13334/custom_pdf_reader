@@ -106,15 +106,11 @@ pdf_reader --create ~/papers/paper
 The default is a **concise guided read**: a full walkthrough of the text with as
 many cues per page as the content needs, about 220 words per page. It is not a
 synopsis and not a figure tour; the difference from `--detailed` is density, not
-coverage. To stay safely within Claude's output-token limit, generation is split
-into page batches (4 pages per batch by default, 3 in detailed mode). The child
-CLI is given a 64,000-token response limit and a 16,000-token thinking cap
-unless you set `CLAUDE_CODE_MAX_OUTPUT_TOKENS` or `MAX_THINKING_TOKENS`
-yourself, so reasoning cannot consume the whole response before the batch is
-written. Each batch
-is validated and merged, then the merged script is validated again before
-`paper.txt` is installed. For the denser treatment described in the guidelines,
-add `--detailed`:
+coverage. Claude reads and narrates up to ten pages per non-interactive run
+(six pages with `--detailed`), and the program merges the parts automatically.
+If a provider enforces a lower response limit, a batch that overflows is split
+in half and retried, so the run still completes. For the denser treatment
+described in the guidelines, add `--detailed`:
 
 ```bash
 pdf_reader --create paper --detailed
@@ -128,20 +124,24 @@ the staging script it writes. While Claude is thinking, the progress lines also
 include an estimated percentage of the expected time, in 5% steps. Claude runs
 with only its Read and Write tools
 and with customizations disabled, and the prompt tells it to modify no file
-except the staging script. The program validates each batch's syntax, page
-ranges, and every highlight target against the PDF, then validates the merged
-script again. If a batch fails validation, the program gives Claude the exact
-error once and asks it to repair only the offending cues; if that repair still
-fails, nothing is installed. If the existing `paper.txt` should be replaced,
-pass `--force`:
+except the staging script. The child process inherits your model and endpoint,
+but its reasoning budget is capped at 16,000 tokens by default so an
+adaptive-thinking model cannot spend the entire response thinking. Set
+`MAX_THINKING_TOKENS` in your environment to override that cap. The staging files live in a temporary work folder
+outside your document folder and are removed when the run ends. Afterwards the
+program checks the script's syntax and page ranges against the PDF. A
+structurally invalid script gets one automatic repair attempt. A highlight
+target that does not resolve is shortened to a phrase that does, clamped to the
+page, or dropped with a warning, so one imperfect target cannot discard a whole
+narration. If the existing `paper.txt` should be replaced, pass `--force`:
 
 ```bash
 pdf_reader --create paper --force
 ```
 
-Without `--force`, an existing description is left untouched. If validation
-fails, no `.txt` is installed; the candidate is kept beside it as
-`paper.txt.invalid` for inspection.
+Without `--force`, an existing description is left untouched. If the script
+cannot be installed, no `.txt` is replaced; at most one candidate is kept beside
+it as `paper.txt.invalid` for inspection.
 
 ### Tab completion (Bash)
 
@@ -348,7 +348,7 @@ Other command-line options:
 | `--rate PERCENT` | Speech rate adjustment from `-50` to `100`. |
 | `--cache-dir PATH` | Override the audio cache directory. |
 | `--no-timestamps` | Start in back-to-back playback mode. |
-| `--create NAME` | Use Claude Code to create a concise guided-read `NAME.txt` from `NAME.pdf`, in validated page batches. |
+| `--create NAME` | Use Claude Code to create a concise guided-read `NAME.txt` from `NAME.pdf`; long documents are split into page batches and merged automatically. |
 | `--detailed` | With `--create`, write the denser full narration instead of the concise guided read. |
 | `--force` | With `--create`, replace an existing `NAME.txt`. |
 | `--guidelines` | Print the narration-writing guidelines and exit. |
@@ -402,20 +402,17 @@ been removed while `--safe-mode` and the Read/Write tool limits remain.
 **Claude could not create the narration, or the generated script is not
 valid.**
 Check that `claude` is signed in and has network access. The error includes
-Claude's recent output. A batch that fails validation gets one automatic repair
-attempt; if the repaired script still fails, the error lists the remaining
-problems and the batch is kept as `NAME.txt.invalid` (or
-`NAME.txt.invalid-part-N`). Inspect it, or rerun with `--force` to try again.
-The existing `NAME.txt` is never replaced by an invalid candidate.
+Claude's recent output. A structurally invalid script gets one automatic repair
+attempt; if it still fails, the error lists the remaining problems and the
+candidate is kept as `NAME.txt.invalid`. Inspect it, or rerun with `--force` to
+try again. The existing `NAME.txt` is never replaced by an invalid candidate.
 
 **Claude's response exceeded the output token maximum.**
-The program splits the PDF into page batches (4 pages concise, 3 detailed) and
-sets `CLAUDE_CODE_MAX_OUTPUT_TOKENS=64000` and `MAX_THINKING_TOKENS=16000` for
-the child CLI unless those variables are already set. If the error still
-appears, the model's provider is enforcing a lower limit: rerun without
-`--detailed`, lower `MAX_THINKING_TOKENS`, set
-`CLAUDE_CODE_MAX_OUTPUT_TOKENS` to a value your provider accepts, or split the
-PDF into smaller files.
+`--create` normally recovers by splitting the affected page batch in half and
+retrying it. The error is only reported if even a single page overflows the
+provider's response limit, which is unusual. In that case rerun without
+`--detailed`; if your provider supports a larger response, set
+`CLAUDE_CODE_MAX_OUTPUT_TOKENS` and rerun.
 
 **`pdf_reader: command not found`.** Run `./setup.sh` again to install the
 command, or add `~/.local/bin` to your `PATH`. You can always launch it with

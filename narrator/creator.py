@@ -19,18 +19,35 @@ from .script_parser import ScriptError, parse_script
 
 DEFAULT_GUIDELINES_PATH = Path(__file__).resolve().parent.parent / "guidelines.md"
 
-# Claude Code defaults a single response to 32,000 output tokens.  Long
-# reasoning plus one batch's script can exceed that, and some providers ignore
-# the output and thinking limits below.  Keep the batches small so a single
-# response never has to plan more than a few pages at once.
-CONCISE_PAGES_PER_CALL = 4
-DETAILED_PAGES_PER_CALL = 3
-CLAUDE_MAX_OUTPUT_TOKENS = "64000"
-CLAUDE_MAX_THINKING_TOKENS = "16000"
+# A batch has to leave room in one response for the script, the model's
+# reasoning, and the Write call.  Providers commonly cap a response at 32,000
+# output tokens, so ten concise pages or six detailed pages per run is a safe
+# default.  If a provider enforces a lower cap, the run splits the batch in
+# half and retries automatically.
+CONCISE_PAGES_PER_CALL = 10
+DETAILED_PAGES_PER_CALL = 6
+MAX_WORDS_PER_CALL = 4000
+CONCISE_WORDS_PER_PAGE = 220
+DETAILED_WORDS_PER_PAGE = 500
+
+# Providers commonly cap one response at 32,000 output tokens.  Left
+# uncapped, an adaptive-reasoning model can spend that whole budget thinking
+# and then fail before it writes the script.  The child process inherits the
+# user's model and endpoint but gets a fixed reasoning budget, which also keeps
+# a run from taking ten minutes.  A user-provided value wins.
+CHILD_THINKING_TOKENS = 16000
 
 
 class CreateError(RuntimeError):
     """A user-facing failure while creating a narration script."""
+
+
+class _OutputLimitError(CreateError):
+    """One Claude response exceeded the provider's output-token limit."""
+
+    def __init__(self, message: str, detail: str = "") -> None:
+        super().__init__(message)
+        self.detail = detail
 
 
 def find_pdf(value: str | Path) -> Path:
@@ -130,21 +147,30 @@ def pdf_page_count(pdf_path: str | Path) -> int:
     return page_count
 
 
+def words_per_page(simple: bool) -> int:
+    """Return the target narration density for the selected mode."""
+    return CONCISE_WORDS_PER_PAGE if simple else DETAILED_WORDS_PER_PAGE
+
+
 def word_budget(page_count: int, simple: bool) -> int:
-    """Return a per-batch word cap that stays under Claude's output limit."""
-    if simple:
-        return max(250, min(4000, 220 * page_count))
-    return max(400, min(5000, 500 * page_count))
+    """Return a word cap for one response that stays under the output limit."""
+    return max(250, min(MAX_WORDS_PER_CALL, words_per_page(simple) * page_count))
 
 
-def pages_per_batch(simple: bool) -> int:
-    """Return how many PDF pages one Claude response should cover."""
+def pages_per_call(simple: bool) -> int:
+    """Return how many pages one Claude run may cover."""
     return CONCISE_PAGES_PER_CALL if simple else DETAILED_PAGES_PER_CALL
 
 
 def page_batches(page_count: int, simple: bool) -> list[tuple[int, int]]:
-    """Split pages ``1..page_count`` into inclusive, ordered page ranges."""
-    size = pages_per_batch(simple)
+    """Return the page ranges one ``--create`` run should send to Claude.
+
+    Normal documents fit in one response.  Longer ones are split into page
+    batches small enough that the script plus the model's reasoning stays under
+    a typical 32,000-token response cap.  A batch that still overflows is split
+    further at run time.
+    """
+    size = pages_per_call(simple)
     return [
         (start, min(page_count, start + size - 1))
         for start in range(1, page_count + 1, size)
@@ -152,12 +178,15 @@ def page_batches(page_count: int, simple: bool) -> list[tuple[int, int]]:
 
 
 def _estimate_seconds(page_count: int, simple: bool) -> tuple[int, int]:
-    # Calibrated against real runs: the model reads each page, drafts the batch,
-    # then audits and revises it, which costs far more than raw page count.
+    # One run per batch dominates: the model starts up, reads the pages, drafts
+    # the script, and then audits it.  Reading pages adds a per-page cost.
     batches = len(page_batches(page_count, simple))
-    if simple:
-        return 60 * batches + 75 * page_count, 120 * batches + 150 * page_count
-    return 90 * batches + 120 * page_count, 180 * batches + 240 * page_count
+    per_run_low, per_run_high = (60, 150) if simple else (90, 240)
+    per_page_low, per_page_high = (5, 12) if simple else (8, 18)
+    return (
+        per_run_low * batches + per_page_low * page_count,
+        per_run_high * batches + per_page_high * page_count,
+    )
 
 
 def estimate_creation_time(page_count: int, simple: bool = True) -> str:
@@ -187,7 +216,9 @@ def _next_percent_step(
     return None
 
 
-def build_claude_command(claude_path: str) -> list[str]:
+def build_claude_command(
+    claude_path: str, work_dir: str | Path | None = None
+) -> list[str]:
     """Build the non-interactive, file-tool-only Claude Code command.
 
     Do not add ``--restricted`` here.  In current Claude Code releases it also
@@ -195,8 +226,12 @@ def build_claude_command(claude_path: str) -> list[str]:
     "Not logged in" even when the user is signed in.  ``--safe-mode`` already
     disables hooks, skills, plugins, MCP servers, and project customizations,
     while still loading authentication and model settings.
+
+    ``work_dir`` is where the child writes its staging files.  It is passed as
+    ``--add-dir`` so the Write tool may use it even though it lives outside the
+    PDF's folder.
     """
-    return [
+    command = [
         claude_path,
         "--print",
         "--input-format",
@@ -215,6 +250,9 @@ def build_claude_command(claude_path: str) -> list[str]:
         "--allowed-tools",
         "Read,Write",
     ]
+    if work_dir is not None:
+        command.extend(["--add-dir", str(work_dir)])
+    return command
 
 
 def build_prompt(
@@ -230,7 +268,7 @@ def build_prompt(
     part_index: int = 1,
     part_total: int = 1,
 ) -> str:
-    """Build a complete prompt for one page batch, embedding the guidelines."""
+    """Build a complete prompt for one page range, embedding the guidelines."""
     if page_end is None:
         page_end = page_count
     page_start = max(1, min(page_start, page_count))
@@ -333,8 +371,9 @@ Part: {part_index} of {part_total}
 
 Instructions:
 1. Read the source PDF before writing. {read_step} Inspect the text, figures,
-   tables, diagrams, and equations. For scanned pages, read the rendered images
-   directly with the Read tool.
+   tables, diagrams, and equations once. For scanned pages, read the rendered
+   images directly with the Read tool. Do not re-read pages one by one later;
+   the program checks every target for you.
 2. Follow the narration-writing guidelines below exactly. They define the
    required style, explanation, targets, timestamps, and script syntax.
 3. Write this part's narration to the output staging file with the Write tool.
@@ -352,10 +391,12 @@ Instructions:
 7. Use only the Read and Write tools. Do not try to run Bash, OCR programs, or
    other tools. Do not modify the PDF, and do not create, modify, or delete any
    other file.
-8. Before finishing, re-read the part staging file and check every cue against
-   the guidelines' quality checklist. Verify that every [text:] phrase exists on
-   its cue page and that every figure, table, and equation rectangle includes
-   its caption or number. Then stop.
+8. Before finishing, re-read the part staging file once and check the narration
+   against the guidelines' quality checklist, especially that every figure,
+   table, and equation rectangle includes its caption or number. The program
+   extracts each page's text with PyMuPDF and checks every text target after
+   you finish, shortening or dropping targets that do not resolve, so do not
+   re-read PDF pages just to verify targets. Then stop.
 
 {range_note}
 
@@ -379,7 +420,7 @@ def build_repair_prompt(
     guidelines: str,
     label: str,
 ) -> str:
-    """Build a focused prompt to fix a batch that failed validation."""
+    """Build a focused prompt to fix a script that failed validation."""
     return f"""The narration script for {label} failed validation. Fix it.
 
 Source PDF: {pdf_path}
@@ -571,19 +612,6 @@ def _handle_stream_line(
     return None
 
 
-def _claude_env() -> dict[str, str]:
-    """Return the child environment with bounds for one batch response.
-
-    A user-provided value is respected.  The output limit gives the model room
-    for a full batch; the thinking cap is best effort and helps on providers
-    that honor it.  Small page batches remain the reliable limit.
-    """
-    env = os.environ.copy()
-    env.setdefault("CLAUDE_CODE_MAX_OUTPUT_TOKENS", CLAUDE_MAX_OUTPUT_TOKENS)
-    env.setdefault("MAX_THINKING_TOKENS", CLAUDE_MAX_THINKING_TOKENS)
-    return env
-
-
 def _stop_process(process: subprocess.Popen[str]) -> None:
     if process.poll() is not None:
         return
@@ -593,6 +621,18 @@ def _stop_process(process: subprocess.Popen[str]) -> None:
     except subprocess.TimeoutExpired:
         process.kill()
         process.wait()
+
+
+def _claude_env() -> dict[str, str]:
+    """Return the child environment with a bounded reasoning budget.
+
+    Everything else is inherited, so the child keeps the user's endpoint,
+    model, and authentication.  ``setdefault`` lets an explicit
+    ``MAX_THINKING_TOKENS`` in the user's environment override the default.
+    """
+    env = os.environ.copy()
+    env.setdefault("MAX_THINKING_TOKENS", str(CHILD_THINKING_TOKENS))
+    return env
 
 
 def _run_claude(
@@ -680,31 +720,50 @@ def _run_claude(
     return _ClaudeRun(returncode, transcript, result_error)
 
 
-def _staging_path(final_path: Path) -> Path:
-    """Return a unique, not-yet-existing file path next to the final script."""
+def _work_dir() -> Path:
+    """Create a private folder for staging files, outside the PDF's folder."""
+    try:
+        return Path(tempfile.mkdtemp(prefix="pdf-narrator-"))
+    except OSError as exc:
+        raise CreateError(
+            f"Cannot create a temporary work folder: {exc}"
+        ) from exc
+
+
+def _install_text(text: str, final_path: Path) -> None:
+    """Write the finished script to ``final_path`` atomically."""
     try:
         descriptor, name = tempfile.mkstemp(
-            prefix=f".{final_path.stem}.pdf-narrator-",
-            suffix=".txt",
-            dir=final_path.parent,
+            prefix=f".{final_path.stem}.", suffix=".tmp", dir=final_path.parent
         )
     except OSError as exc:
         raise CreateError(
             f"Cannot create a temporary file in {final_path.parent}: {exc}"
         ) from exc
 
-    os.close(descriptor)
-    path = Path(name)
+    temporary = Path(name)
     try:
-        path.unlink()
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, final_path)
     except OSError as exc:
-        raise CreateError(f"Cannot prepare the temporary file {path}: {exc}") from exc
-    return path
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise CreateError(
+            f"Could not move the generated script into place: {exc}"
+        ) from exc
 
 
-def _preserve_staging(staging_path: Path, final_path: Path) -> Path | None:
-    """Keep unvalidated Claude output next to the final path for inspection."""
-    if not staging_path.exists():
+def _preserve_output(text: str | None, final_path: Path) -> Path | None:
+    """Keep one unvalidated script next to ``final_path`` for inspection.
+
+    At most one file is written: ``NAME.txt.invalid`` (or a numbered variant if
+    that name is taken).  Batch files stay in the work folder and are removed.
+    """
+    if not text or not text.strip():
         return None
 
     candidate = final_path.with_name(final_path.name + ".invalid")
@@ -712,42 +771,11 @@ def _preserve_staging(staging_path: Path, final_path: Path) -> Path | None:
     while candidate.exists():
         candidate = final_path.with_name(f"{final_path.name}.invalid-{counter}")
         counter += 1
-
     try:
-        os.replace(staging_path, candidate)
+        candidate.write_text(text, encoding="utf-8")
     except OSError:
         return None
     return candidate
-
-
-def _preserve_parts(
-    part_paths: Sequence[Path], final_path: Path
-) -> list[Path]:
-    """Keep the batch files Claude produced when generation fails."""
-    existing = [path for path in part_paths if path.exists()]
-    if not existing:
-        return []
-    if len(existing) == 1:
-        preserved = _preserve_staging(existing[0], final_path)
-        return [preserved] if preserved is not None else []
-
-    preserved: list[Path] = []
-    for index, part_path in enumerate(existing, start=1):
-        candidate = final_path.with_name(
-            f"{final_path.name}.invalid-part-{index:02d}"
-        )
-        counter = 2
-        while candidate.exists():
-            candidate = final_path.with_name(
-                f"{final_path.name}.invalid-part-{index:02d}-{counter}"
-            )
-            counter += 1
-        try:
-            os.replace(part_path, candidate)
-        except OSError:
-            continue
-        preserved.append(candidate)
-    return preserved
 
 
 _CUE_TIMESTAMP_RE = re.compile(
@@ -843,6 +871,30 @@ def _merge_parts(parts: Sequence[str]) -> str:
     return "\n\n".join(merged).rstrip("\n") + "\n"
 
 
+@dataclass
+class _Validation:
+    script: object
+    target_problems: list[tuple[int, str]] = field(default_factory=list)
+
+
+def _text_target_found(page, phrase: str) -> bool:
+    if page.search_for(phrase):
+        return True
+    normalized = re.sub(r"\s+", " ", phrase).strip()
+    return normalized != phrase and bool(page.search_for(normalized))
+
+
+def _best_text_target(page, phrase: str) -> str | None:
+    """Return the longest word window of ``phrase`` present on ``page``."""
+    words = re.sub(r"\s+", " ", phrase).strip().split()
+    for size in range(min(8, len(words)), 2, -1):
+        for start in range(len(words) - size + 1):
+            candidate = " ".join(words[start : start + size])
+            if page.search_for(candidate):
+                return candidate
+    return None
+
+
 def _validate_script(
     text: str,
     document,
@@ -852,14 +904,21 @@ def _validate_script(
     page_max: int,
     label: str,
     require_start: bool = False,
-):
-    """Parse and verify page bounds, order, and every highlight target."""
+) -> _Validation:
+    """Parse and verify the script structure.
+
+    Structural problems (bad syntax, page bounds, page order) raise
+    :class:`CreateError`: they make the script unusable.  Highlight targets
+    that do not resolve against the PDF are returned instead; they only cost
+    one highlight and are repaired or dropped by :func:`_repair_targets`.
+    """
     try:
         script = parse_script(text)
     except ScriptError as exc:
         raise CreateError(f"{label} is not valid: {exc}") from exc
 
     problems: list[str] = []
+    target_problems: list[tuple[int, str]] = []
     if not script.cues:
         problems.append("it contains no timestamped cues")
     else:
@@ -889,34 +948,41 @@ def _validate_script(
             if target.kind == "text":
                 phrase = (target.text or "").strip()
                 if not phrase:
-                    problems.append(f"cue {cue.number} has an empty text target")
+                    target_problems.append(
+                        (cue.number, f"cue {cue.number} has an empty text target")
+                    )
                     continue
-                hits = page.search_for(phrase)
-                if not hits:
-                    normalized = re.sub(r"\s+", " ", phrase).strip()
-                    if normalized != phrase:
-                        hits = page.search_for(normalized)
-                if not hits:
-                    problems.append(
-                        f'cue {cue.number}: text target not found on page '
-                        f'{cue.page}: "{phrase}"'
+                if not _text_target_found(page, phrase):
+                    target_problems.append(
+                        (
+                            cue.number,
+                            f'cue {cue.number}: text target not found on page '
+                            f'{cue.page}: "{phrase}"',
+                        )
                     )
             elif target.kind == "rect" and target.rect is not None:
                 x0, y0, x1, y1 = target.rect
                 if target.normalized:
                     if not (0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1):
-                        problems.append(
-                            f"cue {cue.number}: rectangle must be normalized "
-                            f"fractions with 0 <= x0 < x1 <= 1 and "
-                            f"0 <= y0 < y1 <= 1"
+                        target_problems.append(
+                            (
+                                cue.number,
+                                f"cue {cue.number}: rectangle must be "
+                                f"normalized fractions with 0 <= x0 < x1 <= 1 "
+                                f"and 0 <= y0 < y1 <= 1",
+                            )
                         )
                 else:
                     width = page.rect.width
                     height = page.rect.height
                     if not (0 <= x0 < x1 <= width and 0 <= y0 < y1 <= height):
-                        problems.append(
-                            f"cue {cue.number}: box coordinates fall outside "
-                            f"page {cue.page} ({width:.0f} x {height:.0f} points)"
+                        target_problems.append(
+                            (
+                                cue.number,
+                                f"cue {cue.number}: box coordinates fall "
+                                f"outside page {cue.page} "
+                                f"({width:.0f} x {height:.0f} points)",
+                            )
                         )
 
     if problems:
@@ -932,7 +998,121 @@ def _validate_script(
             f"Internal error: page range {page_min}-{page_max} exceeds the "
             f"PDF's {page_count} pages."
         )
-    return script
+    return _Validation(script, target_problems)
+
+
+_TEXT_TARGET_RE = re.compile(
+    r"(\[\s*(?:highlight\s*[:=]\s*)?text\s*[:=]\s*)"
+    r"(\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|[^\]]*)"
+    r"(\s*\])",
+    re.IGNORECASE,
+)
+_RECT_TARGET_RE = re.compile(
+    r"(\[\s*(?:highlight\s*[:=]\s*)?(?P<kind>rect|image|box)\s*[:=]\s*)"
+    r"([^\]]*)"
+    r"(\s*\])",
+    re.IGNORECASE,
+)
+
+
+def _clamped_rect(target, page):
+    x0, y0, x1, y1 = target.rect
+    if target.normalized:
+        limit_x, limit_y = 1.0, 1.0
+    else:
+        limit_x, limit_y = page.rect.width, page.rect.height
+    x0 = min(max(x0, 0.0), limit_x)
+    x1 = min(max(x1, 0.0), limit_x)
+    y0 = min(max(y0, 0.0), limit_y)
+    y1 = min(max(y1, 0.0), limit_y)
+    if x0 >= x1 or y0 >= y1:
+        return None
+    return x0, y0, x1, y1
+
+
+def _repair_targets(text: str, script, document) -> tuple[str, list[str]]:
+    """Fix or drop highlight targets that do not resolve against the PDF.
+
+    Deterministic and local: a text target that no longer matches is shortened
+    to the longest word window that does, an off-page rectangle is clamped to
+    the page, and anything still unusable is removed.  The cue keeps its
+    narration and timestamps either way.
+    """
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    notes: list[str] = []
+
+    for cue in script.cues:
+        target = cue.highlight
+        if target is None:
+            continue
+        page = document[cue.page - 1]
+        line_index = cue.source_line - 1
+        if not 0 <= line_index < len(lines):
+            continue
+        line = lines[line_index]
+
+        if target.kind == "text":
+            phrase = (target.text or "").strip()
+            if phrase and _text_target_found(page, phrase):
+                continue
+            candidate = _best_text_target(page, phrase) if phrase else None
+            if candidate is not None:
+                replaced = _TEXT_TARGET_RE.sub(
+                    lambda match: (
+                        f"{match.group(1)}{json.dumps(candidate)}{match.group(3)}"
+                    ),
+                    line,
+                    count=1,
+                )
+                if replaced != line:
+                    lines[line_index] = replaced
+                    notes.append(
+                        f'cue {cue.number}: shortened text target to '
+                        f'"{candidate}"'
+                    )
+                    continue
+            lines[line_index] = re.sub(
+                r"\s{2,}", " ", _TEXT_TARGET_RE.sub("", line, count=1)
+            ).rstrip()
+            notes.append(
+                f'cue {cue.number}: removed unresolved text target "{phrase}"'
+            )
+            continue
+
+        if target.kind == "rect" and target.rect is not None:
+            x0, y0, x1, y1 = target.rect
+            if target.normalized:
+                valid = 0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1
+            else:
+                valid = (
+                    0 <= x0 < x1 <= page.rect.width
+                    and 0 <= y0 < y1 <= page.rect.height
+                )
+            if valid:
+                continue
+            fixed = _clamped_rect(target, page)
+            if fixed is None:
+                lines[line_index] = re.sub(
+                    r"\s{2,}", " ", _RECT_TARGET_RE.sub("", line, count=1)
+                ).rstrip()
+                notes.append(
+                    f"cue {cue.number}: removed an off-page rectangle target"
+                )
+                continue
+            decimals = 3 if target.normalized else 1
+            values = " ".join(f"{value:.{decimals}f}" for value in fixed)
+            lines[line_index] = _RECT_TARGET_RE.sub(
+                lambda match: (
+                    f"{match.group(1)}{values}{match.group(3)}"
+                ),
+                line,
+                count=1,
+            )
+            notes.append(
+                f"cue {cue.number}: clamped the rectangle to the page"
+            )
+
+    return "\n".join(lines), notes
 
 
 def _detail(run: _ClaudeRun) -> str:
@@ -940,19 +1120,141 @@ def _detail(run: _ClaudeRun) -> str:
     return detail[-4000:]
 
 
-def _preserved_note(path: Path | Sequence[Path] | None) -> str:
+def _hit_output_limit(run: _ClaudeRun) -> bool:
+    """Return whether the provider rejected a response for exceeding its cap."""
+    if run.result_error and "output token" in run.result_error.lower():
+        return True
+    return any(
+        "output token" in line.lower() for line in run.transcript[-40:]
+    )
+
+
+def _preserved_note(path: Path | None) -> str:
     if path is None:
         return ""
-    if isinstance(path, Path):
-        paths = [path]
-    else:
-        paths = list(path)
-    if not paths:
-        return ""
-    if len(paths) == 1:
-        return f"\nKept the unvalidated output for inspection: {paths[0]}"
-    listed = "\n  ".join(str(item) for item in paths)
-    return f"\nKept the unvalidated batch output for inspection:\n  {listed}"
+    return f"\nKept the unvalidated output for inspection: {path}"
+
+
+def _read_text_if_present(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        return None
+
+
+def _generate_part(
+    *,
+    command: list[str],
+    prompt: str,
+    part_path: Path,
+    cwd: Path,
+    progress: Progress | None,
+    clock: _ProgressClock,
+    pdf_path: Path,
+    page_start: int,
+    page_end: int,
+    guidelines: str,
+    label: str,
+    final_path: Path,
+    document,
+    page_count: int,
+) -> str:
+    """Run Claude for one page range and return its validated script text.
+
+    A structurally invalid result gets one repair attempt.  Highlight targets
+    are not checked here; the merged script is validated and repaired once at
+    the end.
+    """
+    for attempt in (1, 2):
+        if attempt == 1:
+            try:
+                part_path.unlink(missing_ok=True)
+            except OSError as exc:
+                raise CreateError(
+                    f"Cannot prepare the staging file {part_path}: {exc}"
+                ) from exc
+
+        try:
+            run = _run_claude(command, prompt, cwd, progress, clock=clock)
+        except KeyboardInterrupt:
+            raise
+        except CreateError as exc:
+            preserved = _preserve_output(_read_text_if_present(part_path), final_path)
+            raise CreateError(f"{exc}{_preserved_note(preserved)}") from exc
+
+        if run.returncode != 0 or run.result_error is not None:
+            detail = _detail(run)
+            if _hit_output_limit(run):
+                # The caller splits the page range and retries, so the partial
+                # staging file is intentionally left in the work folder.
+                raise _OutputLimitError(
+                    f"Claude's response for {label} exceeded the provider's "
+                    "output-token limit.",
+                    detail=detail,
+                )
+            preserved = _preserve_output(_read_text_if_present(part_path), final_path)
+            if run.returncode != 0:
+                message = (
+                    f"Claude Code could not create {label} "
+                    f"(exit status {run.returncode})."
+                )
+            else:
+                message = f"Claude Code reported an error while creating {label}."
+            if detail:
+                message += f"\n\n{detail}"
+            raise CreateError(message + _preserved_note(preserved))
+
+        if not part_path.is_file():
+            detail = _detail(run)
+            message = (
+                f"Claude Code finished {label} but did not write the expected "
+                f"staging file.\nExpected: {part_path}"
+            )
+            if detail:
+                message += f"\n\n{detail}"
+            raise CreateError(message)
+
+        try:
+            text = part_path.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError) as exc:
+            raise CreateError(
+                f"Could not read Claude's output for {label}: {exc}"
+            ) from exc
+        if not text.strip():
+            raise CreateError(f"Claude's output for {label} is empty.")
+
+        try:
+            _validate_script(
+                text,
+                document,
+                page_count=page_count,
+                page_min=page_start,
+                page_max=page_end,
+                label=label,
+            )
+        except CreateError as first_error:
+            if attempt == 2:
+                preserved = _preserve_output(text, final_path)
+                raise CreateError(
+                    f"{first_error}\n\nClaude's automatic repair did not fix "
+                    f"the script.{_preserved_note(preserved)}"
+                ) from first_error
+            if progress is not None:
+                progress(f"Repairing {label} after a validation error.")
+            prompt = build_repair_prompt(
+                pdf_path,
+                part_path,
+                page_start,
+                page_end,
+                str(first_error),
+                guidelines,
+                label,
+            )
+            continue
+
+        return text
+
+    raise AssertionError("unreachable")
 
 
 def generate_description(
@@ -966,14 +1268,15 @@ def generate_description(
 ) -> Path:
     """Use Claude Code to write the narration and return the final .txt path.
 
-    The PDF is split into page batches, so each Claude response can follow the
-    full guided-read guidelines without hitting the output-token limit. The
-    child CLI is given a raised limit for reasoning plus the batch script.
-    Every batch is parsed and checked against its page range and every highlight
-    target before the parts are merged, re-timed, validated again, and moved
-    into place.  An existing final file is not replaced unless ``force`` is
-    true.  ``simple`` requests the concise guided read; set it to false for the
-    fuller treatment.
+    Claude reads up to ten concise (or six detailed) pages per non-interactive
+    run, writes that part to a staging file in a private work folder, and the
+    program merges, validates, and installs the script atomically.  A batch
+    that still overflows the provider's output-token limit is split in half
+    and retried.  A structurally invalid result gets one repair attempt;
+    highlight targets that do not resolve are shortened, clamped, or dropped
+    with a warning instead of failing the whole run.  An existing final file is
+    not replaced unless ``force`` is true.  ``simple`` requests the concise
+    guided read; set it to false for the fuller treatment.
     """
     path = Path(pdf_path).expanduser().resolve()
     if not path.is_file():
@@ -1016,32 +1319,16 @@ def generate_description(
     else:
         claude = str(claude_path)
 
-    staging_path = _staging_path(final_path)
-    part_paths = [
-        staging_path.with_name(f"{staging_path.stem}.part-{index:02d}.txt")
-        for index in range(1, len(batches) + 1)
-    ]
-    part_texts: list[str] = []
-    command = build_claude_command(claude)
+    work_dir = _work_dir()
+    command = build_claude_command(claude, work_dir)
     clock = _ProgressClock(time.monotonic(), expected_seconds)
-
-    try:
-        import pymupdf
-    except ImportError as exc:
-        raise CreateError("PyMuPDF is not installed. Run ./setup.sh first.") from exc
-    def discard_parts() -> None:
-        for part_path in part_paths:
-            try:
-                part_path.unlink(missing_ok=True)
-            except OSError:
-                pass
-        try:
-            staging_path.unlink(missing_ok=True)
-        except OSError:
-            pass
 
     document = None
     try:
+        try:
+            import pymupdf
+        except ImportError as exc:
+            raise CreateError("PyMuPDF is not installed. Run ./setup.sh first.") from exc
         try:
             document = pymupdf.open(path)
         except Exception as exc:
@@ -1049,22 +1336,24 @@ def generate_description(
                 f"Could not open PDF for validation: {path}\n{exc}"
             ) from exc
 
-        for index, (page_start, page_end) in enumerate(batches, start=1):
-            part_path = part_paths[index - 1]
-            try:
-                part_path.unlink(missing_ok=True)
-            except OSError as exc:
-                discard_parts()
-                raise CreateError(
-                    f"Cannot prepare the batch file {part_path}: {exc}"
-                ) from exc
-
-            label = (
-                f"Batch {index}/{len(batches)} "
-                f"(pages {page_start}-{page_end})"
-            )
-            if progress is not None:
-                progress(f"{label}.")
+        queue = list(batches)
+        initial_batches = len(batches)
+        split_occurred = False
+        run_number = 0
+        finished: list[tuple[int, str]] = []
+        while queue:
+            page_start, page_end = queue.pop(0)
+            run_number += 1
+            part_path = work_dir / f"part-{run_number:02d}.txt"
+            batching = initial_batches > 1 or split_occurred
+            if batching:
+                label = f"Batch {run_number} (pages {page_start}-{page_end})"
+                if progress is not None:
+                    progress(f"{label}.")
+            else:
+                label = "the whole document"
+                if progress is not None:
+                    progress("Creating the narration in one Claude Code run.")
             prompt = build_prompt(
                 path,
                 part_path,
@@ -1074,178 +1363,69 @@ def generate_description(
                 simple=simple,
                 page_start=page_start,
                 page_end=page_end,
-                part_index=index,
-                part_total=len(batches),
+                part_index=len(finished) + 1,
+                part_total=len(finished) + 1 + len(queue),
             )
-
             try:
-                run = _run_claude(
-                    command, prompt, path.parent, progress, clock=clock
-                )
-            except CreateError as exc:
-                preserved = _preserve_parts(part_paths, final_path)
-                discard_parts()
-                raise CreateError(
-                    f"{exc}{_preserved_note(preserved)}"
-                ) from exc
-            except KeyboardInterrupt:
-                discard_parts()
-                raise
-
-            if run.returncode != 0 or run.result_error is not None:
-                preserved = _preserve_parts(part_paths, final_path)
-                discard_parts()
-                detail = _detail(run)
-                if run.returncode != 0:
-                    message = (
-                        f"Claude Code could not create {label} "
-                        f"(exit status {run.returncode})."
-                    )
-                else:
-                    message = (
-                        f"Claude Code reported an error while creating {label}."
-                    )
-                if "output token" in (run.result_error or "").lower():
-                    message += (
-                        "\n\nThis batch exceeded one Claude response's output "
-                        "limit. Retry; if it happens again, use a smaller PDF "
-                        "batch or set CLAUDE_CODE_MAX_OUTPUT_TOKENS higher."
-                    )
-                if detail:
-                    message += f"\n\n{detail}"
-                message += _preserved_note(preserved)
-                raise CreateError(message)
-
-            if not part_path.is_file():
-                preserved = _preserve_parts(part_paths, final_path)
-                discard_parts()
-                detail = _detail(run)
-                message = (
-                    f"Claude Code finished {label} but did not write the "
-                    f"expected batch file.\nExpected: {part_path}"
-                )
-                if detail:
-                    message += f"\n\n{detail}"
-                message += _preserved_note(preserved)
-                raise CreateError(message)
-
-            try:
-                text = part_path.read_text(encoding="utf-8-sig")
-            except (OSError, UnicodeError) as exc:
-                preserved = _preserve_parts(part_paths, final_path)
-                discard_parts()
-                raise CreateError(
-                    f"Could not read Claude's output for {label}: {exc}"
-                    f"{_preserved_note(preserved)}"
-                ) from exc
-            if not text.strip():
-                preserved = _preserve_parts(part_paths, final_path)
-                discard_parts()
-                raise CreateError(
-                    f"Claude's output for {label} is empty."
-                    f"{_preserved_note(preserved)}"
-                )
-
-            try:
-                _validate_script(
-                    text,
-                    document,
-                    page_count=page_count,
-                    page_min=page_start,
-                    page_max=page_end,
+                text = _generate_part(
+                    command=command,
+                    prompt=prompt,
+                    part_path=part_path,
+                    cwd=path.parent,
+                    progress=progress,
+                    clock=clock,
+                    pdf_path=path,
+                    page_start=page_start,
+                    page_end=page_end,
+                    guidelines=guidelines,
                     label=label,
+                    final_path=final_path,
+                    document=document,
+                    page_count=page_count,
                 )
-            except CreateError as first_error:
-                if progress is not None:
-                    progress(f"Repairing {label} after a validation error.")
-                repair_prompt = build_repair_prompt(
-                    path,
-                    part_path,
-                    page_start,
-                    page_end,
-                    str(first_error),
-                    guidelines,
-                    label,
-                )
-                try:
-                    repair_run = _run_claude(
-                        command, repair_prompt, path.parent, progress, clock=clock
+            except _OutputLimitError as exc:
+                if page_start >= page_end:
+                    preserved = _preserve_output(
+                        _read_text_if_present(part_path), final_path
                     )
-                except KeyboardInterrupt:
-                    discard_parts()
-                    raise
-                except CreateError as exc:
-                    preserved = _preserve_parts(part_paths, final_path)
-                    discard_parts()
-                    raise CreateError(
-                        f"{first_error}\n\nThe automatic repair attempt could "
-                        f"not run: {exc}{_preserved_note(preserved)}"
-                    ) from exc
-
-                repair_detail = _detail(repair_run)
-                if (
-                    repair_run.returncode != 0
-                    or repair_run.result_error is not None
-                ):
-                    preserved = _preserve_parts(part_paths, final_path)
-                    discard_parts()
                     message = (
-                        f"{first_error}\n\nThe automatic repair attempt for "
-                        f"{label} failed."
+                        "Claude's response exceeded the provider's output-token "
+                        "limit even for a single page. Retry, or run without "
+                        f"--detailed.{_preserved_note(preserved)}"
                     )
-                    if repair_detail:
-                        message += f"\n\n{repair_detail}"
-                    message += _preserved_note(preserved)
-                    raise CreateError(message)
-
-                try:
-                    text = part_path.read_text(encoding="utf-8-sig")
-                except (OSError, UnicodeError) as exc:
-                    preserved = _preserve_parts(part_paths, final_path)
-                    discard_parts()
-                    raise CreateError(
-                        f"Could not read the repaired output for {label}: {exc}"
-                        f"{_preserved_note(preserved)}"
-                    ) from exc
-                if not text.strip():
-                    preserved = _preserve_parts(part_paths, final_path)
-                    discard_parts()
-                    raise CreateError(
-                        f"Claude's repaired output for {label} is empty."
-                        f"{_preserved_note(preserved)}"
+                    if exc.detail:
+                        message += f"\n\n{exc.detail}"
+                    raise CreateError(message) from exc
+                middle = (page_start + page_end) // 2
+                if progress is not None:
+                    progress(
+                        f"{label} exceeded the output-token limit; splitting it "
+                        f"into pages {page_start}-{middle} and "
+                        f"{middle + 1}-{page_end} and retrying."
                     )
+                # Restart the percentage timeline for the smaller retry.
+                elapsed = max(0.0, time.monotonic() - clock.started)
+                clock.started = time.monotonic()
+                clock.expected_seconds = max(60.0, elapsed / 2)
+                clock.last_step = 0
+                queue[0:0] = [(page_start, middle), (middle + 1, page_end)]
+                split_occurred = True
+                continue
+            finished.append((page_start, text))
 
-                try:
-                    _validate_script(
-                        text,
-                        document,
-                        page_count=page_count,
-                        page_min=page_start,
-                        page_max=page_end,
-                        label=label,
-                    )
-                except CreateError as second_error:
-                    preserved = _preserve_parts(part_paths, final_path)
-                    discard_parts()
-                    raise CreateError(
-                        f"{second_error}\n\nClaude's automatic repair did not "
-                        "fix the script."
-                        f"{_preserved_note(preserved)}"
-                    ) from second_error
-
-            part_texts.append(text)
+        finished.sort(key=lambda item: item[0])
+        part_texts = [text for _, text in finished]
 
         try:
             merged = _merge_parts(part_texts)
         except CreateError as exc:
-            preserved = _preserve_parts(part_paths, final_path)
-            discard_parts()
+            preserved = _preserve_output("".join(part_texts), final_path)
             raise CreateError(
                 f"{exc}{_preserved_note(preserved)}"
             ) from exc
 
         try:
-            _validate_script(
+            validation = _validate_script(
                 merged,
                 document,
                 page_count=page_count,
@@ -1254,46 +1434,113 @@ def generate_description(
                 label="The merged narration",
                 require_start=True,
             )
-        except CreateError as exc:
+        except CreateError as first_error:
+            merged_path = work_dir / "merged.txt"
             try:
-                staging_path.write_text(merged, encoding="utf-8")
-            except OSError:
-                pass
-            preserved = _preserve_staging(staging_path, final_path)
-            discard_parts()
+                merged_path.write_text(merged, encoding="utf-8")
+            except OSError as exc:
+                preserved = _preserve_output(merged, final_path)
+                raise CreateError(
+                    f"{first_error}\n\nCould not prepare the repair file: {exc}"
+                    f"{_preserved_note(preserved)}"
+                ) from exc
+            if progress is not None:
+                progress("Repairing the narration after a validation error.")
+            repair_prompt = build_repair_prompt(
+                path,
+                merged_path,
+                1,
+                page_count,
+                str(first_error),
+                guidelines,
+                "the whole document",
+            )
+            try:
+                repair_run = _run_claude(
+                    command, repair_prompt, path.parent, progress, clock=clock
+                )
+            except KeyboardInterrupt:
+                raise
+            except CreateError as exc:
+                preserved = _preserve_output(merged, final_path)
+                raise CreateError(
+                    f"{first_error}\n\nThe automatic repair attempt could not "
+                    f"run: {exc}{_preserved_note(preserved)}"
+                ) from exc
+
+            repair_detail = _detail(repair_run)
+            if repair_run.returncode != 0 or repair_run.result_error is not None:
+                preserved = _preserve_output(merged, final_path)
+                message = (
+                    f"{first_error}\n\nThe automatic repair attempt failed."
+                )
+                if repair_detail:
+                    message += f"\n\n{repair_detail}"
+                raise CreateError(message + _preserved_note(preserved))
+
+            try:
+                merged = merged_path.read_text(encoding="utf-8-sig")
+            except (OSError, UnicodeError) as exc:
+                raise CreateError(
+                    f"Could not read the repaired narration: {exc}"
+                ) from exc
+            if not merged.strip():
+                raise CreateError("Claude's repaired narration is empty.")
+
+            try:
+                validation = _validate_script(
+                    merged,
+                    document,
+                    page_count=page_count,
+                    page_min=1,
+                    page_max=page_count,
+                    label="The merged narration",
+                    require_start=True,
+                )
+            except CreateError as second_error:
+                preserved = _preserve_output(merged, final_path)
+                raise CreateError(
+                    f"{second_error}\n\nClaude's automatic repair did not fix "
+                    f"the script.{_preserved_note(preserved)}"
+                ) from second_error
+
+        repaired, notes = _repair_targets(merged, validation.script, document)
+        for note in notes:
+            if progress is not None:
+                progress(f"Note: {note}.")
+
+        try:
+            final_validation = _validate_script(
+                repaired,
+                document,
+                page_count=page_count,
+                page_min=1,
+                page_max=page_count,
+                label="The merged narration",
+                require_start=True,
+            )
+        except CreateError as exc:
+            preserved = _preserve_output(repaired, final_path)
             raise CreateError(
                 f"{exc}{_preserved_note(preserved)}"
             ) from exc
 
+        for _, problem in final_validation.target_problems:
+            if progress is not None:
+                progress(
+                    f"Warning: {problem}. That cue will play without a "
+                    "highlight."
+                )
+
         if final_path.exists() and not force:
-            discard_parts()
             raise CreateError(
                 f"A description appeared while Claude was running: {final_path}\n"
                 "It was left untouched."
             )
 
-        try:
-            staging_path.write_text(merged, encoding="utf-8")
-        except OSError as exc:
-            preserved = _preserve_parts(part_paths, final_path)
-            discard_parts()
-            raise CreateError(
-                f"Could not write the merged script: {exc}"
-                f"{_preserved_note(preserved)}"
-            ) from exc
-
-        try:
-            os.replace(staging_path, final_path)
-        except OSError as exc:
-            preserved = _preserve_staging(staging_path, final_path)
-            discard_parts()
-            raise CreateError(
-                f"Could not move the generated script into place: {exc}"
-                f"{_preserved_note(preserved)}"
-            ) from exc
-
-        discard_parts()
+        _install_text(repaired, final_path)
         return final_path
     finally:
         if document is not None:
             document.close()
+        shutil.rmtree(work_dir, ignore_errors=True)

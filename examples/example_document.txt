@@ -1,0 +1,23 @@
+[00:00] [page 1] [tag: "Introduction"] [whole page] Exploring the Solar System is a short field guide built to be heard while you follow the page. It travels outward from the Sun: the star and its family, the four rocky inner worlds, then the giant planets at the edge. The question is simple: what does the Sun's family contain, and how do its members differ?
+
+[00:23] [page 1] [text: "An ordinary star, an extraordinary family"] The first section is titled "An ordinary star, an extraordinary family." The move is to count the family. Our solar system is home to eight planets, bound to the Sun by gravity. Four are small, rocky worlds with solid surfaces. The other four are enormous planets made mostly of gas and ice. Between and beyond them lie moons, asteroids, comets, and a great deal of empty space. That rocky-versus-giant divide is the guide's organizing idea.
+
+[00:53] [page 1] [image: 0.09 0.54 0.91 0.68] The highlighted cards turn that inventory into a fact sheet: eight planets, four rocky and four giant; an age of four point six billion years; and one star, the Sun, our anchor. These are the guide's basic coordinates.
+
+[01:09] [page 1] [text: "Planet size and distance are not drawn to scale"] One note: planet size and distance are not drawn to scale anywhere in this guide. The diagrams are schematic. The callout is explicit: the point is the order of the family and the contrast between its rocky and giant members. So follow the sequence and the categories, not the apparent sizes.
+
+[01:30] [page 2] [tag: "The inner planets"] [text: "four small rocky planets share a crowded neighborhood"] The second page moves inward to The Inner Planets. The subheading frames the neighborhood: close to the Sun, four small rocky planets share a crowded neighborhood. That phrase matters: all four sit within about one and a half Earth-Sun distances.
+
+[01:47] [page 2] [image: 0.09 0.20 0.91 0.38] Each card gives a distance in astronomical units, or AU, where one AU is the Earth-Sun distance. Mercury, closest at zero point three nine AU, is the smallest planet, with a day longer than its year. Venus, at zero point seven two AU, is a runaway greenhouse world wrapped in thick, reflective clouds.
+
+[02:09] [page 2] [image: 0.09 0.37 0.91 0.55] Earth sits at exactly one AU and is identified as our home, the only known world with liquid surface oceans. Mars, at one point five two AU, is a cold desert planet with polar ice and the solar system's tallest volcano. Each card pairs a distance with a defining trait, building a portrait rather than a list.
+
+[02:32] [page 2] [image: 0.09 0.56 0.91 0.90] The highlighted chart makes the pattern visible: average distance from the Sun in astronomical units. The bars run in strict order outward. Mercury is at zero point three nine, Venus at zero point seven two, Earth at one, Mars at one point five two. That backs the crowding claim: the four inner planets are clustered close to the Sun, and the gaps between them are small. It sets up the contrast with the giants.
+
+[03:02] [page 3] [tag: "The outer planets"] [text: "Beyond the asteroid belt, the giants of the solar system"] The third page turns outward: The Outer Planets. Beyond the asteroid belt, the giants of the solar system keep their distance from the Sun, and from one another. The phrase to notice is "keep their distance."
+
+[03:17] [page 3] [image: 0.09 0.22 0.91 0.63] The highlighted diagram is deliberately not to scale. It shows the Sun, then Jupiter at five point two AU, Saturn at nine point five, Uranus at nineteen point two, and Neptune at thirty point one. The ordering carries the argument: the outer planets are far apart, and the distances climb sharply, with Neptune about thirty times farther from the Sun than Earth.
+
+[03:42] [page 3] [text: "Jupiter and Saturn are the gas giants"] This paragraph explains what these worlds are made of. Jupiter and Saturn are the gas giants: massive worlds of hydrogen and helium with deep atmospheres. Uranus and Neptune are called ice giants, rich in water, methane, and ammonia. Then the scale: their orbits are so far apart that sunlight itself takes hours to reach them.
+
+[04:05] [page 3] [text: "an enormous amount of space"] The closing banner compresses the tour into one line: one star, eight planets, an enormous amount of space between them. The guide's point is not that the solar system is crowded. It is that a single ordinary star holds a family of eight very different worlds, and that most of what separates them is distance.

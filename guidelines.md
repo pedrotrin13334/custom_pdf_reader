@@ -84,14 +84,16 @@ roughly 220 words per page. This is not a synopsis and not a figure tour; the
 only difference from `--detailed` is density and length. Add `--detailed` for
 the denser treatment, roughly 500 words per page.
 
-To stay safely within Claude Code's output-token limit, `--create` generates the
-script in page batches—4 pages per batch by default, 3 in detailed mode. The
-task prompt gives the exact page range for the current part, a word budget, and
-a separate staging path. Write cues only for that range, using the PDF's real
-page numbers, and start that part at `[00:00]`. The program rebases the part's
-timestamps, merges all parts in order, validates every cue and target against
-the PDF, and installs the final `.txt` atomically. Follow the mode and page-range
-instructions in the task prompt where they refine the length guidance here.
+A short document fits in one Claude run. Longer documents are split into page
+batches (normally up to ten pages per run in concise mode, six in detailed
+mode); a batch that still overflows the provider's response limit is split
+further automatically. The task prompt gives the exact page range for the
+current part, a word budget, and a separate staging path. Write cues only for
+that range, using the PDF's real page numbers, and start that part at
+`[00:00]`. The program rebases the part's timestamps, merges all parts in order,
+validates every cue against the PDF, and installs the final `.txt` atomically.
+Follow the mode and page-range instructions in the task prompt where they refine
+the length guidance here.
 
 Write for the ear, not the eye. The listener can see the highlighted page, but your words must carry the reasoning.
 

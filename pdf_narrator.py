@@ -100,8 +100,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "use Claude Code and guidelines.md to create a concise guided-read "
-            "NAME.txt from NAME.pdf, in validated page batches; NAME may include "
-            "a folder path"
+            "NAME.txt from NAME.pdf; long documents are split into page "
+            "batches and merged automatically; NAME may include a folder path"
         ),
     )
     parser.add_argument(
@@ -127,7 +127,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="list Edge TTS voices and exit",
     )
-    parser.add_argument("--version", action="version", version="PDF Narrator 1.7.0")
+    parser.add_argument("--version", action="version", version="PDF Narrator 1.7.1")
     return parser
 
 
