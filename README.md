@@ -103,13 +103,37 @@ pdf_reader --create ~/papers/paper.pdf
 pdf_reader --create ~/papers/paper
 ```
 
-Generation runs the `claude` CLI non-interactively, so it can take several
-minutes and consumes Claude usage. The PDF's content is sent to the Claude
-service for this step. Claude runs with only its Read and Write tools and with
-customizations disabled, and the prompt tells it to modify no file except the
-staging script. The program validates the generated script's syntax and page
-numbers before installing it as `paper.txt`. If the existing
-`paper.txt` should be replaced, pass `--force`:
+The default is a **concise guided read**: a full walkthrough of the text with as
+many cues per page as the content needs, about 220 words per page. It is not a
+synopsis and not a figure tour; the difference from `--detailed` is density, not
+coverage. To stay safely within Claude's output-token limit, generation is split
+into page batches (4 pages per batch by default, 3 in detailed mode). The child
+CLI is given a 64,000-token response limit and a 16,000-token thinking cap
+unless you set `CLAUDE_CODE_MAX_OUTPUT_TOKENS` or `MAX_THINKING_TOKENS`
+yourself, so reasoning cannot consume the whole response before the batch is
+written. Each batch
+is validated and merged, then the merged script is validated again before
+`paper.txt` is installed. For the denser treatment described in the guidelines,
+add `--detailed`:
+
+```bash
+pdf_reader --create paper --detailed
+```
+
+Generation runs the `claude` CLI non-interactively and consumes Claude usage.
+The PDF's content is sent to the Claude service for this step. Before starting,
+`--create` prints a rough time estimate based on the PDF's page count and mode.
+While it runs, it streams Claude's progress, including the pages it reads and
+the staging script it writes. While Claude is thinking, the progress lines also
+include an estimated percentage of the expected time, in 5% steps. Claude runs
+with only its Read and Write tools
+and with customizations disabled, and the prompt tells it to modify no file
+except the staging script. The program validates each batch's syntax, page
+ranges, and every highlight target against the PDF, then validates the merged
+script again. If a batch fails validation, the program gives Claude the exact
+error once and asks it to repair only the offending cues; if that repair still
+fails, nothing is installed. If the existing `paper.txt` should be replaced,
+pass `--force`:
 
 ```bash
 pdf_reader --create paper --force
@@ -144,6 +168,10 @@ later playbacks start immediately from the cache. Audio is cached in
 2. Click **Script…** and select the timestamped `.txt` file.
 3. Wait for the status bar to say **Voice ready**.
 4. Press **Play** (or the space bar).
+
+If you launch the app with both files on the command line, for example
+`pdf_reader paper .`, playback starts automatically as soon as the voice is
+ready. **Stop** (or **Esc** outside full screen) cancels the pending start.
 
 The transport row has these controls:
 
@@ -320,7 +348,8 @@ Other command-line options:
 | `--rate PERCENT` | Speech rate adjustment from `-50` to `100`. |
 | `--cache-dir PATH` | Override the audio cache directory. |
 | `--no-timestamps` | Start in back-to-back playback mode. |
-| `--create NAME` | Use Claude Code to create `NAME.txt` from `NAME.pdf`. |
+| `--create NAME` | Use Claude Code to create a concise guided-read `NAME.txt` from `NAME.pdf`, in validated page batches. |
+| `--detailed` | With `--create`, write the denser full narration instead of the concise guided read. |
 | `--force` | With `--create`, replace an existing `NAME.txt`. |
 | `--guidelines` | Print the narration-writing guidelines and exit. |
 | `--list-voices` | Print Edge voices and exit. |
@@ -329,8 +358,11 @@ Other command-line options:
 ## Troubleshooting
 
 **“Voice engine unavailable” or the voice indicator stays on “Preparing”.**  
-Edge TTS needs internet access. Check your connection, or run with
-`--engine system` for an offline voice.
+The first time a script is played, every narration segment has to be
+synthesized before playback can start. The status bar shows
+`Generating voice N/M...` while this happens; a long script can take a few
+minutes on a slow connection. Edge TTS needs internet access. Check your
+connection, or run with `--engine system` for an offline voice.
 
 **The offline voice is missing or silent.**  
 On Linux, install `espeak-ng` (for example,
@@ -347,8 +379,11 @@ or the spelling may differ. Try a shorter phrase, or use a `rect`, `image`, or
 `box` target instead.
 
 **The app opens but there is no sound.**  
-Check that an audio output device is available and that the system volume is
-up. Audio is played through pygame's mixer.
+The app waits for you: after the status bar says **Voice ready**, press
+**Play** (or the space bar) to hear the narration. If it never reaches
+**Voice ready**, see the “Preparing” entry above. Otherwise check that an
+audio output device is available and that the system volume is up; audio is
+played through pygame's mixer.
 
 **Encrypted PDFs are not supported.**  
 Remove the password protection first, then reopen the file.
@@ -367,9 +402,20 @@ been removed while `--safe-mode` and the Read/Write tool limits remain.
 **Claude could not create the narration, or the generated script is not
 valid.**
 Check that `claude` is signed in and has network access. The error includes
-Claude's recent output. If a candidate script was generated, it is kept as
-`NAME.txt.invalid`; inspect it, or rerun with `--force` to try again. The
-existing `NAME.txt` is never replaced by an invalid candidate.
+Claude's recent output. A batch that fails validation gets one automatic repair
+attempt; if the repaired script still fails, the error lists the remaining
+problems and the batch is kept as `NAME.txt.invalid` (or
+`NAME.txt.invalid-part-N`). Inspect it, or rerun with `--force` to try again.
+The existing `NAME.txt` is never replaced by an invalid candidate.
+
+**Claude's response exceeded the output token maximum.**
+The program splits the PDF into page batches (4 pages concise, 3 detailed) and
+sets `CLAUDE_CODE_MAX_OUTPUT_TOKENS=64000` and `MAX_THINKING_TOKENS=16000` for
+the child CLI unless those variables are already set. If the error still
+appears, the model's provider is enforcing a lower limit: rerun without
+`--detailed`, lower `MAX_THINKING_TOKENS`, set
+`CLAUDE_CODE_MAX_OUTPUT_TOKENS` to a value your provider accepts, or split the
+PDF into smaller files.
 
 **`pdf_reader: command not found`.** Run `./setup.sh` again to install the
 command, or add `~/.local/bin` to your `PATH`. You can always launch it with

@@ -13,22 +13,39 @@ from narrator.creator import (
     CreateError,
     build_claude_command,
     build_prompt,
+    build_repair_prompt,
+    estimate_creation_time,
     find_pdf,
     generate_description,
+    page_batches,
     pdf_page_count,
+    word_budget,
 )
 
 FAKE_CLAUDE = r'''#!/usr/bin/env python3
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
-required_flags = {"--print", "--safe-mode"}
+
+def option_value(flag):
+    try:
+        return sys.argv[sys.argv.index(flag) + 1]
+    except (ValueError, IndexError):
+        return None
+
+
+required_flags = {"--print", "--safe-mode", "--verbose"}
 if not required_flags.issubset(sys.argv):
     print("fake claude: missing required flags", file=sys.stderr)
+    raise SystemExit(9)
+if option_value("--output-format") != "stream-json":
+    print("fake claude: expected stream-json output", file=sys.stderr)
     raise SystemExit(9)
 if "--restricted" in sys.argv:
     print("fake claude: --restricted breaks authentication", file=sys.stderr)
@@ -41,23 +58,90 @@ if match is None:
     raise SystemExit(10)
 
 output = Path(match.group(1).strip())
+pages_match = re.search(r"^Pages for this part: (\d+)-(\d+)$", prompt, re.MULTILINE)
+first_page = int(pages_match.group(1)) if pages_match else 1
 mode = os.environ.get("PDF_READER_FAKE_MODE", "valid")
+if mode == "thinking":
+    for _ in range(12):
+        print(json.dumps({
+            "type": "system",
+            "subtype": "thinking_tokens",
+            "estimated_tokens": 1,
+        }), flush=True)
+        time.sleep(0.01)
 if mode == "fail":
     output.write_text("partial output\n", encoding="utf-8")
     print("simulated failure", file=sys.stderr)
     raise SystemExit(3)
+
 if mode == "no-write":
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False}))
     print("fake claude: deliberately wrote nothing")
     raise SystemExit(0)
-if mode == "invalid":
-    output.write_text("This is not a narration script.\n", encoding="utf-8")
+
+if mode == "output-limit":
+    print(json.dumps({
+        "type": "result",
+        "subtype": "error_during_execution",
+        "is_error": True,
+        "result": (
+            "API Error: Claude's response exceeded the 32000 output token "
+            "maximum."
+        ),
+    }))
     raise SystemExit(0)
 
-page = "2" if mode == "wrong-page" else "1"
-output.write_text(
-    f"[00:00] [page {page}] A generated narration.\n",
-    encoding="utf-8",
-)
+if mode == "invalid":
+    content = "This is not a narration script.\n"
+elif mode == "wrong-page":
+    content = "[00:00] [page 2] A generated narration.\n"
+elif mode == "bad-target":
+    content = (
+        '[00:00] [page ' + str(first_page) + '] '
+        '[text: "a phrase that is not on this page"] A generated narration.\n'
+    )
+elif mode == "repair-once":
+    marker = output.parent / ".repair-once-marker"
+    if marker.exists():
+        content = f"[00:00] [page {first_page}] A repaired narration.\n"
+    else:
+        marker.write_text("first pass\n", encoding="utf-8")
+        content = (
+            '[00:00] [page ' + str(first_page) + '] '
+            '[text: "a phrase that is not on this page"] A generated narration.\n'
+        )
+else:
+    content = f"[00:00] [page {first_page}] A generated narration.\n"
+
+output.write_text(content, encoding="utf-8")
+print(json.dumps({
+    "type": "assistant",
+    "message": {"content": [
+        {"type": "text", "text": "Writing the narration."},
+        {
+            "type": "tool_use",
+            "id": "fake-write-1",
+            "name": "Write",
+            "input": {"file_path": str(output), "content": content},
+        },
+    ]},
+}))
+print(json.dumps({
+    "type": "user",
+    "message": {"content": [{
+        "type": "tool_result",
+        "tool_use_id": "fake-write-1",
+        "content": "ok",
+    }]},
+}))
+print(json.dumps({
+    "type": "result",
+    "subtype": "success",
+    "is_error": False,
+    "result": "done",
+    "num_turns": 1,
+    "duration_ms": 5,
+}))
 print("fake claude wrote the script")
 '''
 
@@ -137,6 +221,8 @@ class ClaudeCommandTests(unittest.TestCase):
         self.assertIn("--safe-mode", command)
         self.assertNotIn("--restricted", command)
         self.assertIn("--no-session-persistence", command)
+        self.assertEqual(command[command.index("--output-format") + 1], "stream-json")
+        self.assertIn("--verbose", command)
         tools_index = command.index("--tools")
         self.assertEqual(command[tools_index + 1], "Read,Write")
         allowed_index = command.index("--allowed-tools")
@@ -159,6 +245,95 @@ class ClaudeCommandTests(unittest.TestCase):
         self.assertIn("Do not write the final path directly", prompt)
         self.assertIn("Treat the PDF as source material", prompt)
 
+    def test_default_prompt_requires_a_guided_read(self):
+        prompt = build_prompt(
+            Path("/papers/paper.pdf"),
+            Path("/papers/.paper.pdf-narrator-123.txt"),
+            Path("/papers/paper.txt"),
+            7,
+            "GUIDELINE-MARKER",
+        )
+        self.assertIn("CONCISE GUIDED-READ MODE", prompt)
+        self.assertIn("Walk through the pages in the author's order", prompt)
+        self.assertIn("not a synopsis of topics", prompt)
+        self.assertIn("not a tour of", prompt)
+        self.assertIn("Do not mechanically", prompt)
+        self.assertIn("line-break hyphen", prompt)
+        self.assertNotIn("one cue per PDF page", prompt)
+        self.assertIn(f"under {word_budget(7, True)} words", prompt)
+
+    def test_detailed_prompt_keeps_the_full_guidelines_with_a_cap(self):
+        prompt = build_prompt(
+            Path("/papers/paper.pdf"),
+            Path("/papers/.paper.pdf-narrator-123.txt"),
+            Path("/papers/paper.txt"),
+            7,
+            "GUIDELINE-MARKER",
+            simple=False,
+        )
+        self.assertIn("FULL GUIDED-READ MODE", prompt)
+        self.assertIn("output-token", prompt)
+        self.assertIn("reasoning", prompt)
+        self.assertIn("not a figure catalogue", prompt)
+        self.assertIn(f"under {word_budget(7, False)} words", prompt)
+        self.assertNotIn("CONCISE GUIDED-READ MODE", prompt)
+
+    def test_batched_prompt_names_the_page_range(self):
+        prompt = build_prompt(
+            Path("/papers/paper.pdf"),
+            Path("/papers/.paper.pdf-narrator-123.part-02.txt"),
+            Path("/papers/paper.txt"),
+            22,
+            "GUIDELINE-MARKER",
+            page_start=9,
+            page_end=16,
+            part_index=2,
+            part_total=3,
+        )
+        self.assertIn("Pages for this part: 9-16", prompt)
+        self.assertIn("Part: 2 of 3", prompt)
+        self.assertIn("Read pages 9-16", prompt)
+        self.assertIn("only PDF pages 9 through 16", prompt)
+        self.assertIn("real page numbers in [page N]", prompt)
+
+    def test_repair_prompt_carries_the_validation_error(self):
+        prompt = build_repair_prompt(
+            Path("/papers/paper.pdf"),
+            Path("/papers/.paper.part-01.txt"),
+            1,
+            8,
+            'cue 3: text target not found on page 1: "subset"',
+            "GUIDELINE-MARKER",
+            "Batch 1/3 (pages 1-8)",
+        )
+        self.assertIn("GUIDELINE-MARKER", prompt)
+        self.assertIn("text target not found on page 1", prompt)
+        self.assertIn("Pages for this part: 1-8", prompt)
+        self.assertIn("line-break hyphen", prompt)
+        self.assertIn("same path", prompt)
+
+
+class ClaudeEnvTests(unittest.TestCase):
+    def test_sets_default_response_and_thinking_limits(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("CLAUDE_CODE_MAX_OUTPUT_TOKENS", None)
+            os.environ.pop("MAX_THINKING_TOKENS", None)
+            env = creator._claude_env()
+        self.assertEqual(env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"], "64000")
+        self.assertEqual(env["MAX_THINKING_TOKENS"], "16000")
+
+    def test_respects_user_supplied_limits(self):
+        with mock.patch.dict(
+            os.environ,
+            {
+                "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "8000",
+                "MAX_THINKING_TOKENS": "2000",
+            },
+        ):
+            env = creator._claude_env()
+        self.assertEqual(env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"], "8000")
+        self.assertEqual(env["MAX_THINKING_TOKENS"], "2000")
+
 
 class PdfPageCountTests(unittest.TestCase):
     def setUp(self):
@@ -180,6 +355,57 @@ class PdfPageCountTests(unittest.TestCase):
             pdf_page_count(broken)
 
 
+class EstimateCreationTimeTests(unittest.TestCase):
+    def test_simple_estimate_mentions_duration_and_page_count(self):
+        self.assertEqual(
+            estimate_creation_time(1),
+            "Estimated time (concise guided-read mode): about 3-5 minutes for 1 page.",
+        )
+        self.assertEqual(
+            estimate_creation_time(10),
+            "Estimated time (concise guided-read mode): about 16-31 minutes for 10 pages.",
+        )
+
+    def test_detailed_estimate_uses_the_longer_range(self):
+        self.assertEqual(
+            estimate_creation_time(1, simple=False),
+            "Estimated time: about 4-7 minutes for 1 page.",
+        )
+        self.assertEqual(
+            estimate_creation_time(10, simple=False),
+            "Estimated time: about 26-52 minutes for 10 pages.",
+        )
+
+    def test_word_budget_stays_below_the_output_limit(self):
+        self.assertLessEqual(word_budget(1000, True), 6000)
+        self.assertLessEqual(word_budget(1000, False), 12000)
+        self.assertGreaterEqual(word_budget(1, True), 250)
+
+    def test_page_batches_cover_every_page_once_in_order(self):
+        self.assertEqual(
+            page_batches(22, True),
+            [(1, 4), (5, 8), (9, 12), (13, 16), (17, 20), (21, 22)],
+        )
+        self.assertEqual(
+            page_batches(10, False),
+            [(1, 3), (4, 6), (7, 9), (10, 10)],
+        )
+        self.assertEqual(page_batches(1, True), [(1, 1)])
+
+
+class PercentStepTests(unittest.TestCase):
+    def test_reports_only_at_five_percent_boundaries(self):
+        step = creator._next_percent_step
+        self.assertIsNone(step(2, 100, 0))
+        self.assertEqual(step(5, 100, 0), 5)
+        self.assertIsNone(step(9.9, 100, 5))
+        self.assertEqual(step(10, 100, 5), 10)
+        self.assertEqual(step(1000, 100, 90), 95)
+
+    def test_no_percentage_without_an_estimate(self):
+        self.assertIsNone(creator._next_percent_step(10, 0, 0))
+
+
 class GenerateDescriptionTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -198,13 +424,19 @@ class GenerateDescriptionTests(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def generate(self, mode: str = "valid", force: bool = False) -> Path:
+    def generate(
+        self,
+        mode: str = "valid",
+        force: bool = False,
+        progress=None,
+    ) -> Path:
         with mock.patch.dict(os.environ, {"PDF_READER_FAKE_MODE": mode}):
             return generate_description(
                 self.pdf,
                 guidelines_path=creator.DEFAULT_GUIDELINES_PATH,
                 force=force,
                 claude_path=self.fake_claude,
+                progress=progress,
             )
 
     def invalid_files(self):
@@ -221,6 +453,19 @@ class GenerateDescriptionTests(unittest.TestCase):
         self.assertFalse(
             any("pdf-narrator" in path.name for path in self.docs.iterdir())
         )
+
+    def test_reports_claude_progress_while_creating(self):
+        messages = []
+        self.generate(progress=messages.append)
+        self.assertIn(
+            "Estimated time (concise guided-read mode): about 3-5 minutes for 1 page.",
+            messages,
+        )
+        self.assertIn("Batch 1/1 (pages 1-1).", messages)
+        self.assertIn("Launching Claude Code...", messages)
+        self.assertTrue(any(message.startswith("-> Write ") for message in messages))
+        self.assertIn("<- Write finished", messages)
+        self.assertTrue(any(message.startswith("Claude finished") for message in messages))
 
     def test_existing_script_is_not_replaced_without_force(self):
         self.final.write_text("[00:00] [page 1] Existing.\n", encoding="utf-8")
@@ -244,10 +489,55 @@ class GenerateDescriptionTests(unittest.TestCase):
         self.assertIn(str(invalid), str(raised.exception))
 
     def test_out_of_range_page_is_rejected(self):
-        with self.assertRaisesRegex(CreateError, "pages 1 through 1"):
+        with self.assertRaisesRegex(CreateError, "must stay within pages 1-1"):
             self.generate(mode="wrong-page")
         self.assertFalse(self.final.exists())
         self.assertEqual(len(self.invalid_files()), 1)
+
+    def test_text_target_must_exist_on_the_cue_page(self):
+        with self.assertRaisesRegex(CreateError, "text target not found"):
+            self.generate(mode="bad-target")
+        self.assertFalse(self.final.exists())
+        self.assertEqual(len(self.invalid_files()), 1)
+
+    def test_validation_error_triggers_one_repair(self):
+        messages = []
+        result = self.generate(mode="repair-once", progress=messages.append)
+        self.assertEqual(result, self.final)
+        self.assertIn(
+            "repaired narration", self.final.read_text(encoding="utf-8")
+        )
+        self.assertTrue(
+            any("Repairing Batch 1/1" in message for message in messages),
+            messages,
+        )
+        self.assertEqual(self.invalid_files(), [])
+
+    def test_multi_page_pdf_is_generated_in_batches_and_merged(self):
+        pdf = self.docs / "ten.pdf"
+        final = self.docs / "ten.txt"
+        make_pdf(pdf, pages=10)
+        messages = []
+        with mock.patch.dict(os.environ, {"PDF_READER_FAKE_MODE": "valid"}):
+            result = generate_description(
+                pdf,
+                guidelines_path=creator.DEFAULT_GUIDELINES_PATH,
+                claude_path=self.fake_claude,
+                progress=messages.append,
+            )
+        self.assertEqual(result, final)
+        self.assertIn("Batch 1/3 (pages 1-4).", messages)
+        self.assertIn("Batch 3/3 (pages 9-10).", messages)
+        text = final.read_text(encoding="utf-8")
+        self.assertIn("[page 1]", text)
+        self.assertIn("[page 5]", text)
+        self.assertIn("[page 9]", text)
+        self.assertLess(text.index("[page 1]"), text.index("[page 9]"))
+        cues = creator.parse_script(text).cues
+        self.assertEqual([cue.page for cue in cues], [1, 5, 9])
+        self.assertEqual(cues[0].start_seconds, 0)
+        self.assertGreater(cues[1].start_seconds, 0)
+        self.assertFalse(any(".part-" in path.name for path in self.docs.iterdir()))
 
     def test_failed_claude_keeps_partial_output(self):
         with self.assertRaisesRegex(CreateError, "exit status 3") as raised:
@@ -256,6 +546,21 @@ class GenerateDescriptionTests(unittest.TestCase):
         invalid = self.docs / "paper.txt.invalid"
         self.assertEqual(invalid.read_text(encoding="utf-8"), "partial output\n")
         self.assertIn("simulated failure", str(raised.exception))
+
+    def test_reports_a_percentage_while_thinking(self):
+        messages = []
+        with mock.patch.object(creator, "_estimate_seconds", return_value=(1, 1)):
+            self.generate(mode="thinking", progress=messages.append)
+        self.assertTrue(
+            any("% (estimated)" in message for message in messages), messages
+        )
+
+    def test_output_limit_error_suggests_a_retry(self):
+        with self.assertRaisesRegex(CreateError, "output limit") as raised:
+            self.generate(mode="output-limit")
+        self.assertIn("Retry", str(raised.exception))
+        self.assertIn("CLAUDE_CODE_MAX_OUTPUT_TOKENS", str(raised.exception))
+        self.assertFalse(self.final.exists())
 
     def test_finishing_without_a_file_is_reported(self):
         with self.assertRaisesRegex(CreateError, "did not write"):

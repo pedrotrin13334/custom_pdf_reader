@@ -125,6 +125,8 @@ class CreateCliTests(unittest.TestCase):
             self.pdf,
             guidelines_path=pdf_narrator.GUIDELINES_PATH,
             force=False,
+            progress=mock.ANY,
+            simple=True,
         )
         self.assertIn("Created:", output.getvalue())
         self.assertIn("pdf_reader paper", output.getvalue())
@@ -141,6 +143,19 @@ class CreateCliTests(unittest.TestCase):
 
         self.assertEqual(status, 0)
         self.assertTrue(generate.call_args.kwargs["force"])
+
+    def test_detailed_uses_the_full_narration(self):
+        with (
+            mock.patch("narrator.creator.find_pdf", return_value=self.pdf),
+            mock.patch(
+                "narrator.creator.generate_description", return_value=self.script
+            ) as generate,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            status = pdf_narrator.main(["--create", "paper", "--detailed"])
+
+        self.assertEqual(status, 0)
+        self.assertFalse(generate.call_args.kwargs["simple"])
 
     def test_create_reports_lookup_errors(self):
         error_output = io.StringIO()
@@ -171,9 +186,18 @@ class CreateCliTests(unittest.TestCase):
             pdf_narrator.main(["--force"])
         self.assertEqual(raised.exception.code, 2)
 
+    def test_detailed_without_create_is_rejected(self):
+        with (
+            self.assertRaises(SystemExit) as raised,
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            pdf_narrator.main(["--detailed"])
+        self.assertEqual(raised.exception.code, 2)
+
     def test_help_mentions_create(self):
         help_text = pdf_narrator.build_parser().format_help()
         self.assertIn("--create NAME", help_text)
+        self.assertIn("--detailed", help_text)
         self.assertIn("Claude Code", help_text)
 
 

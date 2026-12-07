@@ -14,12 +14,17 @@ import re
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
 from .models import Cue
 
 DEFAULT_EDGE_VOICE = "en-US-AvaNeural"
+
+# Edge TTS is network-bound and handles a few concurrent requests well.  With
+# one worker, a 60-cue script can stay silent for ten minutes or more.
+EDGE_SYNTHESIS_WORKERS = 4
 
 
 class SpeechError(RuntimeError):
@@ -299,29 +304,76 @@ class SpeechPreparer:
         *,
         reset: bool,
     ) -> list[list[str]]:
-        assets: list[list[str]] = []
-        completed = 0
-        if reset and progress:
-            progress(0, total, "Starting voice generation...")
-
+        destinations: list[Path] = []
+        pending: dict[Path, str] = {}
+        pending_counts: dict[Path, int] = {}
         for cue in cues:
-            cue_assets: list[str] = []
             for segment in cue.segments:
-                if cancel_event.is_set():
-                    raise PreparationCancelled()
                 destination = self._cache_path(backend, segment.text)
+                destinations.append(destination)
                 if not _valid_audio(destination):
+                    pending[destination] = segment.text
+                    pending_counts[destination] = (
+                        pending_counts.get(destination, 0) + 1
+                    )
+
+        completed = total - sum(pending_counts.values())
+
+        if pending:
+            if reset and progress:
+                progress(0, total, "Starting voice generation...")
+            workers = (
+                min(EDGE_SYNTHESIS_WORKERS, len(pending))
+                if backend.name == "edge"
+                else 1
+            )
+            if workers <= 1:
+                for destination, text in pending.items():
+                    if cancel_event.is_set():
+                        raise PreparationCancelled()
                     if progress:
                         progress(
                             completed,
                             total,
                             f"Generating voice {completed + 1}/{total}...",
                         )
-                    backend.synthesize(segment.text, destination)
-                cue_assets.append(str(destination))
-                completed += 1
-                if progress:
-                    progress(completed, total, "Voice ready")
+                    backend.synthesize(text, destination)
+                    completed += pending_counts[destination]
+            else:
+                executor = ThreadPoolExecutor(max_workers=workers)
+                try:
+                    futures = {
+                        executor.submit(backend.synthesize, text, destination):
+                        destination
+                        for destination, text in pending.items()
+                    }
+                    for future in as_completed(futures):
+                        if cancel_event.is_set():
+                            for other in futures:
+                                other.cancel()
+                            raise PreparationCancelled()
+                        future.result()
+                        destination = futures[future]
+                        completed += pending_counts[destination]
+                        if progress:
+                            progress(
+                                completed,
+                                total,
+                                f"Generating voice {completed}/{total}...",
+                            )
+                finally:
+                    executor.shutdown(wait=True, cancel_futures=True)
+
+        if progress:
+            progress(total, total, "Voice ready")
+
+        assets: list[list[str]] = []
+        index = 0
+        for cue in cues:
+            cue_assets: list[str] = []
+            for _ in cue.segments:
+                cue_assets.append(str(destinations[index]))
+                index += 1
             assets.append(cue_assets)
         return assets
 

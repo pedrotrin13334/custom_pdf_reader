@@ -23,6 +23,25 @@ A successful script does all of the following:
 - Is saved as `name.txt` in the same folder as the source `name.pdf`, using exactly the same base name for both files. Under `pdf_reader --create`, write to the temporary staging path supplied in the task prompt; the program installs it under this final name.
 - Sounds natural when read aloud.
 
+### Failure modes to prevent
+
+These are the errors that most often make a generated script unusable. Each has actually happened in production. Treat this list as a hard prohibition, not advice.
+
+- **The synopsis.** Do not summarize a page's topic and move on. Walk through what the page says: read or closely paraphrase its key sentences, then explain them. "This page introduces the taxonomy" is a table of contents, not a guided read.
+- **The figures-only tour.** Do not narrate the figures while ignoring the prose. Figures are evidence inside the read; the text carries the argument. A page with two substantive paragraphs and one figure usually needs cues for the paragraphs as well.
+- **The one-cue-per-page compression.** Do not force a dense page into a single cue. When a page contains several claims, a figure, or a section boundary, split it. A page may need one cue; it may need six. One claim, one target, one idea per cue.
+- **The drifting highlight.** Do not keep one small rectangle highlighted while the narration moves through three unrelated claims. Each cue's target must stay relevant for the whole cue. When the subject changes, start a new cue with a new target.
+- **The clipped or approximate rectangle.** Do not guess a figure's bounds. A rectangle that cuts off a caption, an axis label, a table's last row, or an equation number is wrong. Inspect the actual region and include the caption, the complete table body, and the equation number whenever they are part of what you discuss.
+- **The wrong-page target.** Do not target text that appears on a different page. A `[text: ...]` phrase must exist on the cue's `[page N]`, and a rectangle must match the figure on that page. When in doubt, extract that page's text and verify.
+- **The bridged hyphen.** Do not write a text target that joins a word split across lines. If the page's text layer contains "sub-⏎set", the phrase "subset" is not present and will not match; choose a phrase before or after the break, or another passage. Prefer short targets of about three to eight words.
+- **The wrong page mapping.** `[page N]` means the PDF's physical page number, not the printed page label and not a section number. Verify with a PDF viewer or library.
+- **The equation mention.** Do not highlight a sentence that says "Equation 3" while explaining Equation 3. Target the equation block and its number with `[image:]`, `[rect:]`, or `[box:]`, or an exact text target when the equation has a reliable text layer.
+- **The silent skip.** Do not omit a substantive passage because it is dense, notation-heavy, or full of citations. Condense routine material explicitly—"the next paragraph is a routine derivation"—but never skip an argument silently.
+- **The timing fantasy.** Do not assign timestamps that outrun speech or jump backward. Estimate roughly 2.6 words per second, add pauses for figures and equations, and leave room for the listener to look at the highlight.
+- **The unverified acronym.** Do not expand an abbreviation from guesswork. Use the document's own expansion, or say plainly that the term is used without definition.
+
+Before delivering the script, audit it cue by cue against this list.
+
 ### File naming and opening the pair
 
 The PDF and its narration script must share the same base name and live in the
@@ -58,6 +77,21 @@ the agent a temporary staging path, validates the result, and renames it to
 `urban-heat-report.txt`. If you are the agent running under `--create`, follow
 the staging path in your task prompt; do not write the final `.txt` path
 yourself.
+
+By default `--create` requests a concise guided-read draft: still a full
+walkthrough of the text, with as many cues per page as the content needs,
+roughly 220 words per page. This is not a synopsis and not a figure tour; the
+only difference from `--detailed` is density and length. Add `--detailed` for
+the denser treatment, roughly 500 words per page.
+
+To stay safely within Claude Code's output-token limit, `--create` generates the
+script in page batches—4 pages per batch by default, 3 in detailed mode. The
+task prompt gives the exact page range for the current part, a word budget, and
+a separate staging path. Write cues only for that range, using the PDF's real
+page numbers, and start that part at `[00:00]`. The program rebases the part's
+timestamps, merges all parts in order, validates every cue and target against
+the PDF, and installs the final `.txt` atomically. Follow the mode and page-range
+instructions in the task prompt where they refine the length guidance here.
 
 Write for the ear, not the eye. The listener can see the highlighted page, but your words must carry the reasoning.
 
@@ -542,6 +576,8 @@ What to avoid:
 Before delivering the script, check every item:
 
 - [ ] The script covers all substantive sections in the document's order.
+- [ ] Every substantive page is actually read through: its key sentences are quoted or closely paraphrased, not replaced by a topic summary.
+- [ ] Pages with several claims or targets are split into several cues; no cue mixes unrelated claims under one highlight.
 - [ ] The author's key sentences and terms are read or closely paraphrased; the script is not merely a summary.
 - [ ] Each section's role in the larger argument is explained, not just its topic.
 - [ ] The paper's research question, gap, claimed contribution, and connection to its field are clear.
@@ -558,8 +594,10 @@ Before delivering the script, check every item:
 - [ ] The first cue has a page number; every page number is valid and 1-based.
 - [ ] Page changes and highlight targets agree with the actual PDF pages.
 - [ ] Every cue has at most one highlight target and at most one tag.
-- [ ] Text targets are exact, distinctive, and present on the cue's page.
+- [ ] Text targets are exact, distinctive, and verified to exist on the cue's page—checked with a PDF text extractor, not assumed.
 - [ ] Rectangle values are normalized fractions in the correct order, or PDF points for `box`.
+- [ ] Every figure and table rectangle was checked against the rendered page: captions included, table body complete, no clipped labels, rows, or axes.
+- [ ] Every equation highlight covers the equation block and its number, not a nearby sentence that mentions it.
 - [ ] The scene is not fragmented into cues that are too short or too long.
 - [ ] Tags mark major sections, are unique, and support useful Go / Go back jumps.
 - [ ] Timestamps are nondecreasing and realistic for the spoken text.

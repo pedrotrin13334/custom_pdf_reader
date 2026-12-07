@@ -99,8 +99,17 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="NAME",
         default=None,
         help=(
-            "use Claude Code and guidelines.md to create NAME.txt from NAME.pdf; "
-            "NAME may include a folder path"
+            "use Claude Code and guidelines.md to create a concise guided-read "
+            "NAME.txt from NAME.pdf, in validated page batches; NAME may include "
+            "a folder path"
+        ),
+    )
+    parser.add_argument(
+        "--detailed",
+        action="store_true",
+        help=(
+            "with --create, write the denser full narration instead of the "
+            "concise guided-read default"
         ),
     )
     parser.add_argument(
@@ -118,7 +127,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="list Edge TTS voices and exit",
     )
-    parser.add_argument("--version", action="version", version="PDF Narrator 1.4.1")
+    parser.add_argument("--version", action="version", version="PDF Narrator 1.7.0")
     return parser
 
 
@@ -272,14 +281,20 @@ def main(argv: list[str] | None = None) -> int:
 
         print(
             f"Creating {output_path.name} from {pdf_path.name} with Claude Code. "
-            "This can take a few minutes...",
+            "Progress follows.",
             flush=True,
         )
+
+        def show_progress(message: str) -> None:
+            print(f"  {message}", flush=True)
+
         try:
             script_path = generate_description(
                 pdf_path,
                 guidelines_path=GUIDELINES_PATH,
                 force=args.force,
+                progress=show_progress,
+                simple=not args.detailed,
             )
         except CreateError as exc:
             print(f"Error: {exc}", file=sys.stderr)
@@ -299,6 +314,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.force:
         parser.error("--force can only be used with --create")
+    if args.detailed:
+        parser.error("--detailed can only be used with --create")
 
     if not -50 <= args.rate <= 100:
         parser.error("--rate must be between -50 and 100")

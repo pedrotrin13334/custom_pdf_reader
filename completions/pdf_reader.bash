@@ -34,7 +34,7 @@ _pdf_reader_script_files() {
 _pdf_reader() {
     local cur prev option i
     local positional=0 create=0
-    local options="--help --version --guidelines --list-voices --create --force "
+    local options="--help --version --guidelines --list-voices --create --force --detailed "
     options+="--engine --voice --system-voice --rate --cache-dir --no-timestamps"
 
     cur="${COMP_WORDS[COMP_CWORD]}"

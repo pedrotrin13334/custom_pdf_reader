@@ -810,7 +810,9 @@ class NarratorApp(tk.Tk):
             self._load_script(self._initial_script, show_errors=True, auto_prepare=False)
         if self._initial_pdf and self._initial_script:
             if self.pdf_path is not None and self.script is not None:
-                self._start_preparation(manual=False)
+                # Launched with a pair on the command line: treat that as the
+                # user asking to hear it, and start once the voice is ready.
+                self._start_preparation(manual=False, autoplay=0)
         elif not self.pdf_path and not self.script:
             self._set_status(
                 "Open a PDF and a timestamped .txt script, or run the example "
@@ -1288,6 +1290,7 @@ class NarratorApp(tk.Tk):
         if self._player is not None:
             self._player.stop()
         self._player_state = "idle"
+        self._autoplay_after_prepare = None
         self._play_text.set("Play")
         if announce:
             self._set_status("Stopped.")
