@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import shlex
 import sys
 from pathlib import Path
 
@@ -99,9 +98,8 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="NAME",
         default=None,
         help=(
-            "use Claude Code and guidelines.md to create a concise guided-read "
-            "NAME.txt from NAME.pdf; long documents are split into page "
-            "batches and merged automatically; NAME may include a folder path"
+            "print a ready prompt and the guidelines for creating NAME.txt "
+            "from NAME.pdf in Claude Code"
         ),
     )
     parser.add_argument(
@@ -138,6 +136,20 @@ def print_guidelines() -> None:
         sys.stdout.write("\n")
 
 
+def _find_with_suffix(path: Path, suffix: str) -> Path:
+    """Return path, or the same base name with any case of suffix."""
+    if path.is_file():
+        return path
+    for candidate in path.parent.iterdir():
+        if (
+            candidate.is_file()
+            and candidate.stem == path.stem
+            and candidate.suffix.lower() == suffix
+        ):
+            return candidate
+    return path
+
+
 def _named_pair(
     name: str | Path, folder: str | Path | None = None
 ) -> tuple[Path, Path]:
@@ -157,7 +169,10 @@ def _named_pair(
         stem = stem[:-4]
     if not stem:
         raise ValueError("The shared base name cannot be empty.")
-    return folder_path / f"{stem}.pdf", folder_path / f"{stem}.txt"
+    return (
+        _find_with_suffix(folder_path / f"{stem}.pdf", ".pdf"),
+        _find_with_suffix(folder_path / f"{stem}.txt", ".txt"),
+    )
 
 
 def _require_pair(pdf_path: Path, script_path: Path) -> tuple[Path, Path]:
@@ -259,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
                 "passing positional arguments"
             )
         try:
-            from narrator.creator import CreateError, find_pdf, generate_description
+            from narrator.creator import CreateError, find_pdf
         except ModuleNotFoundError as exc:
             print(f"Missing Python dependency: {exc.name or exc}", file=sys.stderr)
             return 1
@@ -271,45 +286,16 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
         output_path = pdf_path.with_suffix(".txt")
-        if output_path.exists() and not args.force:
-            print(
-                f"Error: Description already exists: {output_path}\n"
-                "Use --force to replace it, or rename the existing file.",
-                file=sys.stderr,
-            )
-            return 1
-
+        print(f"Create {output_path.name} from {pdf_path.name} in Claude Code.\n")
+        print("Prompt:")
         print(
-            f"Creating {output_path.name} from {pdf_path.name} with Claude Code. "
-            "Progress follows.",
-            flush=True,
+            f"  Read {pdf_path} and write {output_path} "
+            "following the guidelines below.\n"
         )
-
-        def show_progress(message: str) -> None:
-            print(f"  {message}", flush=True)
-
         try:
-            script_path = generate_description(
-                pdf_path,
-                guidelines_path=GUIDELINES_PATH,
-                force=args.force,
-                progress=show_progress,
-                simple=not args.detailed,
-            )
-        except CreateError as exc:
-            print(f"Error: {exc}", file=sys.stderr)
-            return 1
-        except KeyboardInterrupt:
-            print("\nCancelled.", file=sys.stderr)
-            return 130
-
-        print(f"Created: {script_path}")
-        print("Open it with:")
-        print(
-            "  pdf_reader "
-            f"{shlex.quote(script_path.stem)} "
-            f"{shlex.quote(str(script_path.parent))}"
-        )
+            print_guidelines()
+        except OSError as exc:
+            parser.error(f"Could not read guidelines: {exc}")
         return 0
 
     if args.force:

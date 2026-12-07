@@ -33,65 +33,23 @@ SCRIPT_HELP = """\
 TIMESTAMPED NARRATION SCRIPT
 ===========================
 
-Each cue starts with a timestamp.  Everything after the directives is spoken.
-Lines without a timestamp continue the previous cue.  A blank line creates a
-short paragraph pause.
+Each cue begins with [MM:SS]. Directives go before the narration. Lines
+without a timestamp continue the cue; a blank line adds a pause.
 
-    # comments start with #
-    [00:00] [page 1] [tag: "Introduction"] [text: "Exact words"] Welcome to the tour.
-    [00:08] [page 1] This sentence has no highlight target.
-    [00:14] [page 2] [tag: "Charts"] [rect: 0.08 0.40 0.92 0.75] This chart is worth a look.
-    [00:21] [page 3] [image: 0.10 0.25 0.90 0.65] A highlighted picture region.
+    [00:00] [page 1] [text: "exact phrase"] Narration.
+    [00:25] Page 1 is inherited.
+    [00:50] [page 2] [rect: 20 25 80 60] Figure or table.
+    [01:10] [page 3] [tag: "Results"] New section.
 
-Timestamps may be [MM:SS] or [HH:MM:SS], and may have milliseconds.
-Page numbers are inherited when omitted on the next cue.
+DIRECTIVES
+    [page N]        page for this cue (required first; inherited after)
+    [text: "..."]   highlight exact words on that page
+    [rect: L T R B] highlight a region using percentages 0-100
+    [tag: "Name"]   Go / Go back marker, first cue of a section
 
-DIRECTIVES (put these before the narration)
-    [page 2]        go to page 2 (required on the first cue)
-    [p2]            shorthand for [page 2]
-    [text: "..."]   highlight searchable words on that page
-    [rect: x0 y0 x1 y1]
-                    highlight a rectangle using page fractions (0 to 1,
-                    measured from the top-left of the displayed page)
-    [image: ...]    same as rect (useful for charts and pictures)
-    [box: x0 y0 x1 y1]
-                    highlight a rectangle using PDF points
-    [whole page]    outline the whole page
-    [none]          clear the highlight for this cue
-    [pause: 0.8]    wait an extra 0.8 s after the cue
-    [tag: "Name"]   mark this cue as a Go / Go back destination
-
-TAGGED SKIPPING
-    Go and Go back (Ctrl+Right / Ctrl+Left) jump to the next or previous
-    tagged cue.  If a script has no tags yet, they step through all cues.
-    While playing, they continue from the new cue; when paused, they stay
-    paused at the new cue.  They start playback when used from idle.
-
-EXPRESSIVE PAUSES
-Inline pauses split the speech at that point:
-
-    The inner planets are rocky. {pause: 0.5} The outer planets are gas giants.
-
-The checkbox "Respect timestamps" controls whether recorded timestamps act as
-minimum start times (on) or cues play back-to-back (off).  In both modes speech
-never overlaps; a long line simply starts the next cue as soon as it ends.
-
-WINDOW
-    F11         Enter / leave full screen.  In full screen the top controls
-                are hidden; move the pointer to the top edge to reveal them.
-    Escape      Exit full screen, or stop playback when not in full screen
-    Ctrl+B      Show / hide the narration panel on the right
-
-KEYBOARD SHORTCUTS
-    Space       Play / pause
-    Ctrl+Left   Go back to the previous tagged cue
-    Ctrl+Right  Go to the next tagged cue
-    Left/Right  Previous / next page
-    Ctrl+O      Open PDF
-    Ctrl+Shift+O  Open narration script
-    Ctrl+F      Fit page width
-    Ctrl++      Zoom in
-    Ctrl+-      Zoom out
+SHORTCUTS
+    Space play/pause; Ctrl+Left/Right tagged cue; Left/Right page;
+    Ctrl+O open PDF; Ctrl+Shift+O open script; F11 full screen.
 """
 
 

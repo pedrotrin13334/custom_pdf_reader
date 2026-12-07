@@ -56,6 +56,13 @@ class ResolveInputsTests(unittest.TestCase):
         self.assertEqual(pdf_path, self.pdf)
         self.assertEqual(script_path, self.script)
 
+    def test_pair_matches_pdf_extension_case(self):
+        upper = self.dir / "paper.PDF"
+        self.pdf.rename(upper)
+        pdf_path, script_path = pdf_narrator.resolve_inputs("paper", str(self.dir))
+        self.assertEqual(pdf_path, upper)
+        self.assertEqual(script_path, self.script)
+
     def test_existing_pdf_path_finds_matching_script(self):
         pdf_path, script_path = pdf_narrator.resolve_inputs(str(self.pdf), None)
         self.assertEqual(pdf_path, self.pdf)
@@ -106,56 +113,30 @@ class CreateCliTests(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def test_create_dispatches_to_creator_with_guidelines(self):
+    def test_create_prints_prompt_and_guidelines(self):
         output = io.StringIO()
         with (
             mock.patch(
                 "narrator.creator.find_pdf", return_value=self.pdf
             ) as find_pdf,
-            mock.patch(
-                "narrator.creator.generate_description", return_value=self.script
-            ) as generate,
             contextlib.redirect_stdout(output),
         ):
             status = pdf_narrator.main(["--create", "paper"])
 
         self.assertEqual(status, 0)
         find_pdf.assert_called_once_with("paper")
-        generate.assert_called_once_with(
-            self.pdf,
-            guidelines_path=pdf_narrator.GUIDELINES_PATH,
-            force=False,
-            progress=mock.ANY,
-            simple=True,
-        )
-        self.assertIn("Created:", output.getvalue())
-        self.assertIn("pdf_reader paper", output.getvalue())
+        self.assertIn("Read", output.getvalue())
+        self.assertIn("Guidelines", output.getvalue())
 
-    def test_force_is_passed_to_creator(self):
-        with (
-            mock.patch("narrator.creator.find_pdf", return_value=self.pdf),
-            mock.patch(
-                "narrator.creator.generate_description", return_value=self.script
-            ) as generate,
-            contextlib.redirect_stdout(io.StringIO()),
-        ):
-            status = pdf_narrator.main(["--create", "paper", "--force"])
-
-        self.assertEqual(status, 0)
-        self.assertTrue(generate.call_args.kwargs["force"])
-
-    def test_detailed_uses_the_full_narration(self):
-        with (
-            mock.patch("narrator.creator.find_pdf", return_value=self.pdf),
-            mock.patch(
-                "narrator.creator.generate_description", return_value=self.script
-            ) as generate,
-            contextlib.redirect_stdout(io.StringIO()),
-        ):
-            status = pdf_narrator.main(["--create", "paper", "--detailed"])
-
-        self.assertEqual(status, 0)
-        self.assertFalse(generate.call_args.kwargs["simple"])
+    def test_create_accepts_force_and_detailed(self):
+        for flag in ("--force", "--detailed"):
+            with (
+                mock.patch("narrator.creator.find_pdf", return_value=self.pdf),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(
+                    pdf_narrator.main(["--create", "paper", flag]), 0
+                )
 
     def test_create_reports_lookup_errors(self):
         error_output = io.StringIO()

@@ -35,8 +35,9 @@ class ParserTests(unittest.TestCase):
             "[0:00] [page 1] [rect: 0.1 0.2 0.8 0.9] One.\n"
             "[0:01] [image: 0.2, 0.3, 0.9, 0.7] Two.\n"
             "[0:02] [box: 20 30 200 300] Three.\n"
-            "[0:03] [whole page] Four.\n"
-            "[0:04] [none] Five."
+            "[0:03] [rect: 10 20 80 60] Four.\n"
+            "[0:04] [whole page] Five.\n"
+            "[0:05] [none] Six."
         )
         self.assertEqual(script.cues[0].highlight.kind, "rect")
         self.assertEqual(script.cues[0].highlight.rect, (0.1, 0.2, 0.8, 0.9))
@@ -44,8 +45,10 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(script.cues[1].highlight.kind, "rect")
         self.assertEqual(script.cues[2].highlight.rect, (20.0, 30.0, 200.0, 300.0))
         self.assertFalse(script.cues[2].highlight.normalized)
-        self.assertEqual(script.cues[3].highlight.kind, "page")
-        self.assertIsNone(script.cues[4].highlight)
+        self.assertEqual(script.cues[3].highlight.rect, (0.1, 0.2, 0.8, 0.6))
+        self.assertTrue(script.cues[3].highlight.normalized)
+        self.assertEqual(script.cues[4].highlight.kind, "page")
+        self.assertIsNone(script.cues[5].highlight)
 
     def test_inline_pauses_and_paragraph_pause(self):
         script = parse_script(
@@ -95,7 +98,7 @@ class ParserTests(unittest.TestCase):
         with self.assertRaises(ScriptError):
             parse_script("[00:00] [page 1] [rect: 0.8 0.2 0.1 0.9] Hello.")
         with self.assertRaises(ScriptError):
-            parse_script("[00:00] [page 1] [rect: 0.1 0.2 2 0.9] Hello.")
+            parse_script("[00:00] [page 1] [rect: 0.1 0.2 200 0.9] Hello.")
 
     def test_rejects_backwards_timestamps(self):
         with self.assertRaises(ScriptError) as context:

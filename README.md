@@ -106,11 +106,17 @@ pdf_reader --create ~/papers/paper
 The default is a **concise guided read**: a full walkthrough of the text with as
 many cues per page as the content needs, about 220 words per page. It is not a
 synopsis and not a figure tour; the difference from `--detailed` is density, not
-coverage. Claude reads and narrates up to ten pages per non-interactive run
-(six pages with `--detailed`), and the program merges the parts automatically.
-If a provider enforces a lower response limit, a batch that overflows is split
-in half and retried, so the run still completes. For the denser treatment
-described in the guidelines, add `--detailed`:
+coverage. Claude narrates up to ten pages per non-interactive run (six pages
+with `--detailed`). The program extracts each page's text with PyMuPDF and
+sends it in the prompt with tools disabled, so a text PDF costs one model turn
+instead of a Read round trip and page images. Documents that need more than one
+batch run their batches in parallel, four at a time by default; set
+`PDF_NARRATOR_PARALLEL` to lower or raise that limit. The program merges the
+parts in page order. PDFs with no usable text layer (scans) fall back to
+Claude's Read tool, which can render the pages. If a provider enforces a lower
+response limit, a batch that overflows is split in half and retried, so the run
+still completes. For the denser treatment described in the guidelines, add
+`--detailed`:
 
 ```bash
 pdf_reader --create paper --detailed
@@ -119,16 +125,15 @@ pdf_reader --create paper --detailed
 Generation runs the `claude` CLI non-interactively and consumes Claude usage.
 The PDF's content is sent to the Claude service for this step. Before starting,
 `--create` prints a rough time estimate based on the PDF's page count and mode.
-While it runs, it streams Claude's progress, including the pages it reads and
-the staging script it writes. While Claude is thinking, the progress lines also
-include an estimated percentage of the expected time, in 5% steps. Claude runs
-with only its Read and Write tools
-and with customizations disabled, and the prompt tells it to modify no file
-except the staging script. The child process inherits your model and endpoint,
-but its reasoning budget is capped at 16,000 tokens by default so an
-adaptive-thinking model cannot spend the entire response thinking. Set
-`MAX_THINKING_TOKENS` in your environment to override that cap. The staging files live in a temporary work folder
-outside your document folder and are removed when the run ends. Afterwards the
+While it runs, it streams Claude's progress. For a single-run document, while
+Claude is thinking, the progress lines also include an estimated percentage of
+the expected time, in 5% steps. Claude runs with customizations disabled; on a
+text PDF it receives the extracted pages directly and has no tools, and on a
+scan it gets only the Read tool. It returns the narration as plain final text,
+and the program writes the file itself. The child process inherits your model
+and endpoint, but its reasoning budget is capped at 4,000 tokens by default so
+an adaptive-thinking model cannot spend the entire response thinking. Set
+`MAX_THINKING_TOKENS` in your environment to override that cap. Afterwards the
 program checks the script's syntax and page ranges against the PDF. A
 structurally invalid script gets one automatic repair attempt. A highlight
 target that does not resolve is shortened to a phrase that does, clamped to the
@@ -348,7 +353,7 @@ Other command-line options:
 | `--rate PERCENT` | Speech rate adjustment from `-50` to `100`. |
 | `--cache-dir PATH` | Override the audio cache directory. |
 | `--no-timestamps` | Start in back-to-back playback mode. |
-| `--create NAME` | Use Claude Code to create a concise guided-read `NAME.txt` from `NAME.pdf`; long documents are split into page batches and merged automatically. |
+| `--create NAME` | Use Claude Code to create a concise guided-read `NAME.txt` from `NAME.pdf`; long documents are split into page batches that run in parallel and merge automatically. |
 | `--detailed` | With `--create`, write the denser full narration instead of the concise guided read. |
 | `--force` | With `--create`, replace an existing `NAME.txt`. |
 | `--guidelines` | Print the narration-writing guidelines and exit. |
@@ -397,7 +402,7 @@ Run `claude` once in a terminal and sign in, then retry. `--create` uses the
 same Claude Code login and settings as `claude` itself. If you saw this with an
 older copy of this project, update it: that version passed `--restricted`,
 which made Claude Code ignore the settings that hold the login. The flag has
-been removed while `--safe-mode` and the Read/Write tool limits remain.
+been removed while `--safe-mode` and the restricted tool policy remain.
 
 **Claude could not create the narration, or the generated script is not
 valid.**

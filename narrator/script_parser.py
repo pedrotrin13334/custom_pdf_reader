@@ -378,7 +378,7 @@ def _parse_directive(content: str) -> _DirectiveResult | None:
             raise ScriptError("text highlight target is empty")
         return _DirectiveResult(highlight=Highlight(kind="text", text=value))
 
-    # Normalized rectangle: [rect: 0.10 0.20 0.85 0.55] or [image: ...].
+    # Rectangle: [rect: 10 20 80 60] percentages, or fractions 0 to 1.
     match = re.fullmatch(
         r"(?:highlight\s*[:=]\s*)?(?:rect|image)\s*(?::|=|\s)\s*(?P<values>.+)",
         raw,
@@ -387,10 +387,17 @@ def _parse_directive(content: str) -> _DirectiveResult | None:
     if match:
         values = _parse_numbers(match.group("values"), count=4, label="rect")
         x0, y0, x1, y1 = values
+        if any(value > 1.0 for value in values):
+            if not all(0.0 <= value <= 100.0 for value in values):
+                raise ScriptError(
+                    "rect values must be percentages between 0 and 100 "
+                    "(or fractions between 0 and 1)"
+                )
+            x0, y0, x1, y1 = (value / 100.0 for value in values)
         if not (0.0 <= x0 < x1 <= 1.0 and 0.0 <= y0 < y1 <= 1.0):
             raise ScriptError(
-                "rect values must be fractions between 0 and 1, with "
-                "left < right and top < bottom"
+                "rect values must satisfy left < right and top < bottom, "
+                "using percentages 0 to 100 or fractions 0 to 1"
             )
         return _DirectiveResult(
             highlight=Highlight(kind="rect", rect=(x0, y0, x1, y1), normalized=True)
